@@ -98,7 +98,12 @@ static void put_int16(uint8_t *dst, int16_t v) {
     dst[1] = (uint8_t)((uint16_t)v & 0xFF);
 }
 
+// If the Pico boots while the Zumo switch is OFF (transceivers without 5 V), the MCP2515
+// stays stuck: NO ACK with TEC=0 forever, even after the switch goes ON. A reset clears it.
+#define NO_ACK_RESET  3   // consecutive NO ACK frames (about 1 s each) before the reset
+
 static void send_frame(const can_frame_t *frame) {
+    static int no_ack = 0;
     mcp2515_send_message(frame);
     // The class driver returns true even on timeout, so read TXB0CTRL instead:
     // TXREQ (bit 3) still set means no node ACKed the frame.
@@ -108,11 +113,19 @@ static void send_frame(const can_frame_t *frame) {
     for (int i = 0; i < frame->dlc; i++) printf("%02X ", frame->data[i]);
     if (ok) {
         printf("OK\n");
+        no_ack = 0;
     } else {
         printf("NO ACK | TXB0CTRL=0x%02X TEC=%u REC=%u EFLG=0x%02X\n", txctrl,
                mcp2515_read_register(0x1C), mcp2515_read_register(0x1D),
                mcp2515_read_register(0x2D));
         mcp2515_modify_register(MCP2515_TXB0CTRL, 0x08, 0x00);   // drop the stale frame so the next one carries fresh data
+        if (++no_ack >= NO_ACK_RESET) {
+            no_ack = 0;
+            mcp2515_reset();
+            bool up = mcp2515_set_bitrate_500kbps_8mhz() && mcp2515_set_mode(MCP2515_MODE_NORMAL);
+            printf("%d frames without ACK: MCP2515 reset %s. Is the Zumo switch ON?\n",
+                   NO_ACK_RESET, up ? "done" : "FAILED");
+        }
     }
 }
 

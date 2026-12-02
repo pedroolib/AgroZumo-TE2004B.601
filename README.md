@@ -63,6 +63,7 @@ The Zumo motors use GP10, GP11, GP14 and GP15 on the Zumo board. They need no wi
 
 - J5.8 connects the Zumo 3.3 V rail to the Pico VSYS pin, so the Zumo powers the Pico. If you connect the Pico USB cable with J5.8 installed, the USB 5 V reaches the Zumo 3.3 V rail.
 - The 5 V supply of both TJA1050 transceivers (J3.1 and J6.1) comes from the Zumo batteries through the power switch. If the switch is OFF, the CAN bus does not work. USB power does not change this.
+- If the Pico starts while the switch is OFF, its MCP2515 gets stuck: every frame prints `NO ACK` with `TEC=0`. After 3 frames without ACK, `LocalPositioning/` resets the MCP2515, so the bus recovers by itself a few seconds after you turn the switch ON.
 - The Zumo MCP2515 module takes its 3.3 V from the Pico. If the Pico has no power, the Zumo prints `MCP2515 not responding` once a second until the Pico turns on.
 
 ### CAN message
@@ -229,10 +230,10 @@ Measure `SENSOR_AHEAD_M` in `polar.h`, the distance from the turning center to S
 | `CanTask` | 0 | 2 | Reads the MCP2515 every 1 ms. Decodes the pose (0x100) and the waypoint (0x101). |
 | `ControlTask` | 1 | 2 | Waits for button A or a click. Runs the lap or the trip, sets the motors, and prints. |
 
-The sensor wait and the SPI traffic on core 0 run at the same time as the control math and the USB prints on core 1. In the old single loop, each 10 ms step of the waypoint mode waited for the sensor read first. Now the control step on core 1 starts when a new S3 sample arrives, and the next sample is read on core 0 during that step.
+Core 0 waits for the sensors and talks to the MCP2515. At the same time, core 1 does the control math and the USB prints. In the old single loop, each 10 ms step of the waypoint mode waited for the sensor read first. Now each new S3 sample starts one control step on core 1. During that step, core 0 reads the next sample.
 
 The tasks share data through three queues of length 1: the pose, the waypoint and the S3 sample. The writer uses `xQueueOverwrite`, so the reader always gets the latest value. `SensorTask` has the highest priority on core 0, so `CanTask` cannot interrupt the timing of the sensor discharge.
 
-The Zumo prints the execution time of each task every 5 s while it waits, and once after each run. The line shows the average and maximum time per call, and the busy percent of each core. The `one core` value is the sum of both cores, which is the load that one core would need for the same work. Use these lines for the time and efficiency analysis. The control time counts only `follow_step` or `polar_step`, not the prints.
+The Zumo prints the execution time of each task every 5 s while it waits, and once after each run. The line shows the average and maximum time per call, and the busy percent of each core. The `one core` value is the sum of both cores. It is the load of one core that does all the work. Use these lines for the time and efficiency analysis. The control time counts only `follow_step` or `polar_step`, not the prints.
 
-The CAN driver now also reads the second receive buffer (RXB1). The Pico 2 W sends the pose and the waypoint about 1 ms apart. Without RXB1, the second frame is lost when the first one is still in RXB0.
+The CAN driver now also reads the second receive buffer (RXB1). The Pico 2 W sends the pose and the waypoint about 1 ms apart. If the first frame is still in RXB0, the second frame goes to RXB1. Without RXB1, that frame is lost.

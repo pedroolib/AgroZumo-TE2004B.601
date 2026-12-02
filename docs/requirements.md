@@ -107,7 +107,7 @@ The course asks for FreeRTOS with the work split across the two cores, as in the
 
 | Board | Status |
 |-------|--------|
-| Zumo 2040 (`WaypointLap_Zumo`) | Done, not tested: SensorTask and CanTask on core 0, ControlTask on core 1. |
+| Zumo 2040 (`WaypointLap_Zumo`) | Done: SensorTask and CanTask on core 0, ControlTask on core 1. On 2026-12-02 it ran on the Zumo, received the pose by CAN and printed the timing (sensor 100 Hz, CAN 1 kHz, core 0 busy about 6 %). A full lap with this firmware is not done yet. |
 | Pico 2 W (`LocalPositioning`, `RetoMicPDS`) | Missing: both programs are a single loop without FreeRTOS. |
 
 ## Professor feedback on the second delivery (grade 87)
