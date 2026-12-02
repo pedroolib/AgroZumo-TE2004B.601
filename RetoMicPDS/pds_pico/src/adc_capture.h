@@ -17,6 +17,7 @@ typedef struct {
     uint32_t overruns;       /* bloques que la CPU no alcanzó a procesar */
     uint32_t period_min_us;  /* periodo medido entre bloques */
     uint32_t period_max_us;
+    float    fs_measured_hz; /* muestras / tiempo medido desde el último reset */
 } adc_stats_t;
 
 void adc_capture_init(void);

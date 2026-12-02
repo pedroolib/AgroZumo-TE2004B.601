@@ -28,7 +28,7 @@ VISOR_KEYS = {"r", "c", "t", "s", "h"}
 for _km in [k for k in plt.rcParams if k.startswith("keymap.")]:
     plt.rcParams[_km] = [k for k in plt.rcParams[_km] if k not in VISOR_KEYS]
 
-TONES = {"CAMPO_A": 1000.0, "CAMPO_B": 1500.0}
+TONES = {"CAMPO_A": 1000.0, "CAMPO_B": 1600.0}
 FULL_SCALE = 2048.0          # amplitud pico de un ADC de 12 bits
 DBFS_OFFSET = 20 * np.log10(FULL_SCALE)
 
@@ -87,18 +87,20 @@ def reader(ser, st):
 
 
 def numpy_check(raw, fs, pico_db):
-    """FFT de referencia con numpy sobre el volcado crudo (sólo verificación)."""
+    """FFT de referencia con numpy sobre el volcado crudo (sólo verificación).
+    Igual que la Pico: ventana de Hann de n muestras (100 ms) y ceros hasta nfft."""
     n = len(raw)
+    nfft = 1 << (n - 1).bit_length()          # 1600 -> 2048, como FFT_N en la Pico
     x = raw - raw.mean()
     w = np.hanning(n)
-    X = np.fft.rfft(x * w)[: n // 2]
+    X = np.fft.rfft(x * w, nfft)[: nfft // 2]
     ref_db = 20 * np.log10(np.abs(X) * 2 / (n * w.mean()) + 1e-6)
-    f = np.arange(n // 2) * fs / n
+    f = np.arange(nfft // 2) * fs / nfft
     fig, ax = plt.subplots(2, 1, figsize=(10, 6))
     ax[0].plot(np.arange(n) / fs * 1000, raw)
     ax[0].set_xlabel("t [ms]"); ax[0].set_ylabel("cuentas ADC"); ax[0].set_title("Señal cruda (Ts constante)")
     ax[1].plot(f, ref_db - DBFS_OFFSET, label="numpy.fft (referencia)")
-    if pico_db is not None and len(pico_db) == n // 2:
+    if pico_db is not None and len(pico_db) == nfft // 2:
         ax[1].plot(f, pico_db - DBFS_OFFSET, "--", label="FFT en la Pico (bloque distinto)")
     ax[1].set_xlabel("f [Hz]"); ax[1].set_ylabel("dBFS"); ax[1].legend(); ax[1].grid(alpha=0.3)
     fig.tight_layout()
@@ -131,7 +133,7 @@ def main():
         ax_fft.text(f, 2, name, color="r", ha="center", fontsize=8)
     ax_fft.set_xlim(0, 4000); ax_fft.set_ylim(-110, 5)
     ax_fft.set_xlabel("Frecuencia [Hz]"); ax_fft.set_ylabel("Magnitud [dBFS]")
-    ax_fft.set_title("FFT de diagnóstico (N=1024, Hann) — calculada en la Pico 2W")
+    ax_fft.set_title("FFT de diagnóstico (ventana de 100 ms con Hann, 2048 puntos) — calculada en la Pico 2W")
     ax_fft.grid(alpha=0.3); ax_fft.legend(loc="upper right")
 
     bars = ax_g.bar(list(TONES.keys()), [0, 0], color=["tab:blue", "tab:orange"])
@@ -170,7 +172,7 @@ def main():
         for b, a in zip(bars, ampl):
             b.set_height(a)
         ax_g.set_ylim(0, max(10, max(ampl) * 1.2))
-        txt.set_text(f"Comando: {cmd}\n\nA(1000 Hz) = {ampl[0]:7.2f}\nA(1500 Hz) = {ampl[1]:7.2f}\n"
+        txt.set_text(f"Comando: {cmd}\n\nA(1000 Hz) = {ampl[0]:7.2f}\nA(1600 Hz) = {ampl[1]:7.2f}\n"
                      f"RMS bloque = {rms:7.2f}\nFFT en Pico = {fft_us} us\n\n"
                      "[r] crudo+numpy  [c] calibrar\n[t] tiempos  [s] guardar  [h] reset hold")
         if raw is not None:

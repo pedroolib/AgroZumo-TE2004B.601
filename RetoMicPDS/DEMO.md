@@ -50,7 +50,8 @@ cd /home/pedrolib/Semestre/Embebidos/AgroZumo-TE2004B.601/RetoMicPDS
 2. Presiona `c` y espera un segundo. La consola imprime `CAL,ruido_max=...,umbral=...`.
 3. Presiona `t`. La consola imprime una línea `S,...`.
 4. Señala estos valores al profesor:
-   - `periodo_us` cerca de 20000. Es el tiempo de un bloque de 320 muestras a 16 kHz.
+   - `fs_medida` cerca de 16000 y `error_ppm` cerca de 0. Es la Fs real que midió la Pico.
+   - `periodo_us` cerca de 100000. Es el tiempo de una ventana de 1600 muestras a 16 kHz.
    - `overruns=0`. La CPU procesó todos los bloques a tiempo.
    - `carga_cpu`. Es el porcentaje del bloque que usa Goertzel.
 
@@ -63,21 +64,21 @@ Qué decir: el ADC se dispara por hardware a 48 MHz / 3000 = 16 kHz exactos. El 
 3. Señala el pico en 1000 Hz en la FFT y la barra azul de Goertzel.
 4. Señala la línea `DET,CAMPO_A` en la consola.
 
-Qué decir: Goertzel calcula la energía solo en 1000 Hz y 1500 Hz. Cuesta una multiplicación-acumulación por muestra por tono. Con N = 320, la resolución es 50 Hz y los dos tonos caen exacto en un bin.
+Qué decir: Goertzel calcula la energía solo en 1000 Hz y 1600 Hz. Cuesta una multiplicación-acumulación por muestra por tono. Con ventanas de 100 ms (N = 1600), la resolución es 10 Hz y los dos tonos caen exacto en un bin.
 
 ### Paso 3. Tono del campo B
 
-1. Reproduce `campo_B_1500Hz.wav`.
-2. Señala el pico en 1500 Hz, la barra naranja y la línea `DET,CAMPO_B`.
+1. Reproduce `campo_B_1600Hz.wav`.
+2. Señala el pico en 1600 Hz, la barra naranja y la línea `DET,CAMPO_B`.
 
-Qué decir: los tonos están separados 500 Hz. El requisito pide al menos 150 Hz.
+Qué decir: los tonos están separados 600 Hz. El requisito pide al menos 150 Hz. Con 1600 Hz los dos tonos no comparten armónicos.
 
 ### Paso 4. Rechazo de un comando ambiguo
 
-1. Reproduce `ambiguo_1000+1500Hz.wav`.
+1. Reproduce `ambiguo_1000+1600Hz.wav`.
 2. Señala que la consola dice `DET,NINGUNO`.
 
-Qué decir: un tono gana solo si pasa el umbral, si es 4 veces mayor que el otro tono y si dura 60 ms. Con los dos tonos iguales, el sistema no elige ninguno.
+Qué decir: un tono gana solo si pasa el umbral, si es 4 veces mayor que el otro tono y si dura 3 ventanas (300 ms). Con los dos tonos iguales, el sistema no elige ninguno.
 
 ### Paso 5. Secuencia completa
 
@@ -90,7 +91,7 @@ Qué decir: un tono gana solo si pasa el umbral, si es 4 veces mayor que el otro
 2. Señala que la FFT de la Pico y la de numpy coinciden.
 3. Presiona `s` en la ventana principal. Se guardan un PNG y un CSV del espectro para el reporte.
 
-Qué decir: la FFT radix-2 de 1024 puntos con ventana de Hann corre en la Pico. La PC solo la dibuja. Numpy solo sirve para comparar.
+Qué decir: la FFT radix-2 corre en la Pico sobre la misma ventana de 100 ms, con Hann y relleno con ceros hasta 2048 puntos. La PC solo la dibuja. Numpy solo sirve para comparar.
 
 ## Si algo falla
 
@@ -106,4 +107,5 @@ Qué decir: la FFT radix-2 de 1024 puntos con ventana de Hann corre en la Pico. 
 - ¿Por qué la Pico y no una Raspberry Pi? El ADC y el DMA marcan el muestreo por hardware. No hay sistema operativo que agregue latencia.
 - ¿Por qué Fs = 16 kHz? Nyquist es 8 kHz, más de 5 veces el tono más alto. Los armónicos 2 y 3 también quedan debajo de 8 kHz.
 - ¿Cuál es la ecuación de Goertzel? `v[n] = 2cos(w0)·v[n−1] − v[n−2] + x[n]` y `|X(k)|² = v1² + v2² − 2cos(w0)·v1·v2` (Tan y Jiang).
-- ¿Qué sigue? Ruido AWGN y NoiseX-92, filtros FIR e IIR entre la resta del DC y Goertzel, estimación de SNR y envío por CAN al Zumo.
+- ¿Cómo sabes que Fs es 16 kHz? El comando `t` imprime `fs_medida`: muestras contadas entre tiempo medido.
+- ¿Qué sigue? Ruido AWGN y NoiseX-92 (el remuestreo a 16 kHz ya está en `tools/resample_wav.py`), filtros FIR e IIR entre la resta del DC y Goertzel, estimación de SNR y envío por CAN al Zumo.

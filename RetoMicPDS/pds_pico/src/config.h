@@ -21,24 +21,28 @@
  *   DIV = 48e6 / 16000 - 1 = 2999  ->  Fs = 16000.000 Hz exacto, Ts = 62.5 us */
 #define ADC_CLKDIV          ((float)(ADC_CLK_HZ / FS_HZ) - 1.0f)
 
-/* Tamaño de bloque: N = 320 muestras = 20 ms. Resolución Goertzel Fs/N = 50 Hz,
- * así los tonos de comando caen exactamente en un bin entero (k = f/50). */
-#define BLOCK_N             320
+/* Ventana de análisis de 100 ms (pedido del profesor): N = 1600 muestras.
+ * Resolución Goertzel Fs/N = 10 Hz, así los tonos caen exactamente en un bin
+ * entero (k = f/10: 1000 Hz -> k = 100, 1600 Hz -> k = 160). */
+#define BLOCK_N             1600
 
 /* ---------------- REQ-AUD-01: Tonos de comando ----------------------- */
-/* Separación 500 Hz (>= 150 Hz), > 100 Hz, muy por debajo de Fs/2 = 8 kHz.
- * Segundo y tercer armónico (2/3/4.5 kHz) también quedan < Fs/2. */
+/* 1000 Hz y 1600 Hz (pedido del profesor). Separación 600 Hz (>= 150 Hz).
+ * Con 1500 Hz el 3er armónico de A y el 2º de B coincidían en 3000 Hz; con
+ * 1600 Hz no comparten armónicos (2/3 kHz contra 3.2/4.8 kHz, todos < Fs/2). */
 #define NUM_TONES           2
 #define TONE_A_HZ           1000.0f     /* Campo de cultivo A -> Zumo dirección 1 */
-#define TONE_B_HZ           1500.0f     /* Campo de cultivo B -> Zumo dirección 2 */
+#define TONE_B_HZ           1600.0f     /* Campo de cultivo B -> Zumo dirección 2 */
 
 /* ---------------- Decisión básica (se refina en REQ-AUD-08) ---------- */
 #define DET_MIN_AMPL        8.0f        /* amplitud mínima (cuentas ADC) por defecto */
 #define DET_DOMINANCE       4.0f        /* tono ganador >= 4x el otro (~12 dB) */
-#define DET_MIN_BLOCKS      3           /* 3 bloques seguidos = 60 ms */
+#define DET_MIN_BLOCKS      3           /* 3 ventanas seguidas = 300 ms */
 
 /* ---------------- REQ-AUD-09: FFT de diagnóstico --------------------- */
-#define FFT_N               1024        /* 64 ms, resolución 15.625 Hz */
-#define FFT_LOG2N           10
+/* La FFT usa la misma ventana de 100 ms (BLOCK_N muestras con Hann) y la
+ * rellena con ceros hasta 2048 puntos: bins cada 7.8 Hz. */
+#define FFT_N               2048
+#define FFT_LOG2N           11
 
 #endif

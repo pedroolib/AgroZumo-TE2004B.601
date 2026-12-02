@@ -13,9 +13,13 @@ static int dma_ch[2];
 static volatile int      ready_idx = -1;    /* buffer listo para la CPU */
 static volatile uint32_t blocks = 0, overruns = 0;
 static volatile uint32_t last_us = 0, pmin = 0xFFFFFFFFu, pmax = 0;
+/* Para medir Fs: bloques y tiempo (64 bits, no se desborda) desde el último reset */
+static volatile uint64_t last_us64 = 0, ref_us64 = 0;
+static volatile uint32_t ref_blocks = 0;
 
 static void dma_irq_handler(void) {
-    uint32_t now = time_us_32();
+    uint64_t now64 = time_us_64();
+    uint32_t now = (uint32_t)now64;
     for (int i = 0; i < 2; i++) {
         if (dma_channel_get_irq0_status(dma_ch[i])) {
             dma_channel_acknowledge_irq0(dma_ch[i]);
@@ -30,8 +34,11 @@ static void dma_irq_handler(void) {
                 uint32_t p = now - last_us;
                 if (p < pmin) pmin = p;
                 if (p > pmax) pmax = p;
+            } else {
+                ref_us64 = now64;              /* primer bloque: referencia */
             }
             last_us = now;
+            last_us64 = now64;
             blocks++;
         }
     }
@@ -88,7 +95,11 @@ void adc_capture_get_stats(adc_stats_t *s) {
     s->overruns = overruns;
     s->period_min_us = pmin;
     s->period_max_us = pmax;
+    uint32_t nb = blocks - 1 - ref_blocks;   /* bloques completos entre referencia y último */
+    uint64_t dt = last_us64 - ref_us64;
     restore_interrupts(irq);
+    s->fs_measured_hz = (blocks > ref_blocks + 1 && dt > 0)
+                        ? (float)((double)nb * BLOCK_N * 1e6 / (double)dt) : 0.0f;
 }
 
 void adc_capture_reset_stats(void) {
@@ -96,5 +107,7 @@ void adc_capture_reset_stats(void) {
     overruns = 0;
     pmin = 0xFFFFFFFFu;
     pmax = 0;
+    ref_blocks = blocks ? blocks - 1 : 0;    /* el último bloque es la nueva referencia */
+    ref_us64 = last_us64;
     restore_interrupts(irq);
 }

@@ -2,8 +2,8 @@
 gen_tonos.py — Genera WAVs limpios de los tonos de comando para la prueba
 (reprodúcelos con el celular/bocina frente al MAX4466). Sólo usa la biblioteca estándar.
 
-    python gen_tonos.py      -> crea tonos/campo_A_1000Hz.wav, campo_B_1500Hz.wav,
-                                ambiguo_1000+1500Hz.wav y secuencia_A_B.wav
+    python gen_tonos.py      -> crea tonos/campo_A_1000Hz.wav, campo_B_1600Hz.wav,
+                                ambiguo_1000+1600Hz.wav y secuencia_A_B.wav
 """
 import math
 import os
@@ -11,7 +11,7 @@ import struct
 import wave
 
 FS = 44100
-TONOS = {"campo_A_1000Hz": [1000.0], "campo_B_1500Hz": [1500.0], "ambiguo_1000+1500Hz": [1000.0, 1500.0]}
+TONOS = {"campo_A_1000Hz": [1000.0], "campo_B_1600Hz": [1600.0], "ambiguo_1000+1600Hz": [1000.0, 1600.0]}
 DUR_S = 3.0
 AMPL = 0.6
 FADE_S = 0.01   # rampa para evitar clics
@@ -42,4 +42,4 @@ if __name__ == "__main__":
     for nombre, fr in TONOS.items():
         guardar(nombre, senal(fr, DUR_S))
     silencio = [0.0] * int(FS * 1.0)
-    guardar("secuencia_A_B", senal([1000.0], 2) + silencio + senal([1500.0], 2) + silencio)
+    guardar("secuencia_A_B", senal([1000.0], 2) + silencio + senal([1600.0], 2) + silencio)
