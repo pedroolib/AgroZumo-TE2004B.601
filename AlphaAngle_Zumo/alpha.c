@@ -12,17 +12,21 @@ float gray_to_radius(uint16_t reading, const gray_cal_t *cal, int n_cal) {
     return cal[n_cal - 1].radius_m;
 }
 
-// Sensor i sits at s_i = (i - 2) * spacing along the sensor line, with S3 at s = 0.
+bool gray_in_range(uint16_t reading, const gray_cal_t *cal, int n_cal) {
+    return reading >= cal[0].reading && reading <= cal[n_cal - 1].reading;
+}
+
+// Sensor i sits at s_i along the sensor line, with S3 at s = 0.
 // With O the white corner, u the unit vector along the line and beta the angle
 // between u and the radial direction at S3:
 //   r_i^2 = r_3^2 + 2 s_i r_3 cos(beta) + s_i^2          (law of cosines)
 // The tangent is 90 deg from the radial, so sin(alpha) = cos(beta).
 // Least squares over the five sensors:
 //   sin(alpha) = sum s_i (r_i^2 - r_3^2 - s_i^2) / (2 r_3 sum s_i^2)
-float alpha_from_radii(const float r[ALPHA_N_SENSORS], float spacing_m) {
+float alpha_from_radii(const float r[ALPHA_N_SENSORS], const float s_m[ALPHA_N_SENSORS]) {
     float num = 0.0f, den = 0.0f;
     for (int i = 0; i < ALPHA_N_SENSORS; i++) {
-        float s = (float)(i - 2) * spacing_m;
+        float s = s_m[i];
         num += s * (r[i] * r[i] - r[2] * r[2] - s * s);
         den += s * s;
     }

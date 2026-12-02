@@ -30,19 +30,19 @@ The professor said that the topics of the Analysis and Design of Algorithms modu
 | REQ-COM-03 | The shield shall include a CAN controller and a 3.3 V-compatible CAN transceiver. | Partial | MCP2515 at 3.3 V. The TJA1050 is a 5 V transceiver, and its RXD output can reach 5 V at the 3.3 V MCP2515. Check the PCB for a divider, or justify the part. A 3.3 V transceiver (for example SN65HVD230) meets the text exactly. |
 | REQ-COM-04 | The shield shall receive the tractor's estimated position and orientation (x, y, θ) wirelessly from the ceiling-camera positioning system. | Done | `LocalPositioning/`: Wi-Fi, UDP port 5000, JSON, marker 3. |
 | REQ-COM-05 | The shield shall transmit the received position and orientation to the Zumo 2040 through the CAN bus. | Done | CAN ID 0x100, DLC 6. If a new pose arrived, the Pico 2 W sends it at the next 100 ms tick. |
-| REQ-COM-06 | The shield shall transmit detected tone commands and their confidence or magnitude values to the Zumo 2040 through the CAN bus. | Missing | The tone detector prints on USB only. The microphone firmware and `LocalPositioning/` are two separate programs, and they must become one. A new frame (for example 0x102: command and magnitude) is needed. |
-| REQ-COM-07 | CAN messages shall include message identifiers, sequence numbers or timestamps, and error-detection information. | Partial | IDs: yes. Error detection: the CAN CRC and ACK. Sequence number or timestamp: missing. 0x100 has 2 free bytes, so a counter byte fits. |
+| REQ-COM-06 | The shield shall transmit detected tone commands and their confidence or magnitude values to the Zumo 2040 through the CAN bus. | Done | Frame 0x102 (field, amplitude, sequence number). On 2026-12-02 a 1000 Hz tone from a speaker reached the Zumo as "crop field A". |
+| REQ-COM-07 | CAN messages shall include message identifiers, sequence numbers or timestamps, and error-detection information. | Done | IDs, the CAN CRC and ACK, and a sequence number in 0x100 and 0x102. The Zumo counts lost LPdata frames. 0x101 has no free byte, so its 5 repeats are grouped by a 1 s pause. |
 
 ## 2. Audio processing and crop-field selection
 
 | ID | Requirement | Status | Evidence or what is missing |
 |----|-------------|--------|-----------------------------|
 | REQ-AUD-01 | Each crop field shall be associated with a predefined audio-tone frequency or sequence of frequencies. | Done | Field A = 1000 Hz, field B = 1600 Hz (`config.h`). |
-| REQ-AUD-02 | The shield shall sample the microphone signal at a sampling frequency sufficient to detect all command tones. | Done | 16 kHz with ADC and DMA. The `t` command prints the measured Fs. The measured-Fs code did not run on the Pico yet. |
-| REQ-AUD-03 | The system shall apply a digital filter to the sampled audio or extracted signal-energy measurements to reduce noise and prevent unstable tone decisions. | Partial | A tone must win 3 windows in a row (300 ms), and the block mean is removed. The FIR or IIR filter is planned for the noise phase. |
+| REQ-AUD-02 | The shield shall sample the microphone signal at a sampling frequency sufficient to detect all command tones. | Done | 16 kHz with ADC and DMA. On 2026-12-02 the Pico measured 16000.0 Hz with 0 overruns. |
+| REQ-AUD-03 | The system shall apply a digital filter to the sampled audio or extracted signal-energy measurements to reduce noise and prevent unstable tone decisions. | Partial | A tone must win 3 windows in a row (300 ms), and the block mean is removed. The PDS professor asked for no FIR or IIR filter in this phase, so the filter waits for the noise phase. |
 | REQ-AUD-04 | The system shall use an algorithm to measure the spectral energy at each predefined command frequency. | Done | Goertzel with 100 ms windows (N = 1600). The FFT checks it. |
 | REQ-AUD-05 | The system shall reject ambiguous commands when two or more tone frequencies have similar magnitudes or when the signal-to-noise ratio is insufficient. | Done | The winner must be 4 times the other tone (about 12 dB) and above a calibrated threshold. |
-| REQ-AUD-06 | A valid tone command shall select the corresponding crop field as the tractor's destination. | Missing | Needs REQ-COM-06 first. Then the Zumo maps the command to a route. |
+| REQ-AUD-06 | A valid tone command shall select the corresponding crop field as the tractor's destination. | Done, not tested | A tone starts a mission to field A or B when the Zumo is on P14. On 2026-12-02 the command reached the Zumo; a full mission did not run yet. The field waypoints are placeholders. |
 | ~~REQ-AUD-07~~ | Removed (Analysis and Design of Algorithms module). | | |
 
 ## 3. Crop-field operation using camera-based localization
@@ -50,12 +50,12 @@ The professor said that the topics of the Analysis and Design of Algorithms modu
 | ID | Requirement | Status | Evidence or what is missing |
 |----|-------------|--------|-----------------------------|
 | REQ-CAM-01 | The ceiling-camera system shall estimate the tractor's x-coordinate, y-coordinate, and heading angle θ. | Environment | The camera PC sends x, y and angle for each marker. |
-| REQ-CAM-02 | A digital filter shall be applied to a window of consecutive position or heading measurements to reduce camera-position jitter. | Missing | The Zumo uses each raw pose and predicts it forward by 150 ms. `lp_tool.py` averages 10 frames only to record waypoints. A short moving average on the Pico 2 W or the Zumo is needed. Average the heading as a unit vector, not as degrees. |
-| REQ-CAM-03 | The tractor shall use the filtered position and orientation to calculate its distance and heading error relative to the next waypoint. | Partial | Pure pursuit computes the heading error to a point 9 cm ahead and the distance to the path. The pose is not filtered (REQ-CAM-02). |
-| REQ-CAM-04 | A waypoint shall be considered reached only when the tractor remains within a specified tolerance for a defined time. | Partial | If the path progress passes a waypoint, the lap marks it as reached. There is no tolerance plus dwell time. The trip to a clicked waypoint stops on the radius and angle, also without a dwell time. |
+| REQ-CAM-02 | A digital filter shall be applied to a window of consecutive position or heading measurements to reduce camera-position jitter. | Done, not tested | Moving average of the last 2 poses in `follow.c`, heading as a unit vector. 3 poses made the host test fail (48 mm), so 2 is the limit. |
+| REQ-CAM-03 | The tractor shall use the filtered position and orientation to calculate its distance and heading error relative to the next waypoint. | Done, not tested | Pure pursuit uses the averaged pose for the heading error to a point 9 cm ahead and the distance to the path. |
+| REQ-CAM-04 | A waypoint shall be considered reached only when the tractor remains within a specified tolerance for a defined time. | Done, not tested | In a mission, a work waypoint counts only if every pose in a 1.5 s stop is within 50 mm of it. |
 | REQ-CAM-05 | The tractor may perform a simulated agricultural operation at designated waypoints, using the buzzer, and RGB LEDs to represent actions such as planting, inspecting, spraying, or harvesting. | Optional | Not done. |
-| REQ-CAM-06 | The tractor shall count and record the completed work waypoints. | Partial | The lap prints each reached waypoint and its time. It does not keep a count or a record. |
-| REQ-CAM-07 | When all required field waypoints have been completed, the tractor shall follow a predefined route back to the barn. | Partial | The lap ends at P14, its start point. A route from each crop field back to the barn is not defined yet. |
+| REQ-CAM-06 | The tractor shall count and record the completed work waypoints. | Done, not tested | At the end of a mission, the Zumo prints the number and the list of completed work waypoints. |
+| REQ-CAM-07 | When all required field waypoints have been completed, the tractor shall follow a predefined route back to the barn. | Done, not tested | After the field, the mission continues on the lap route back to P14, the barn. |
 | REQ-CAM-08 | Additional localization information may include wheel encoder measurements, tractor orientation, to identify excessive wheel slip or localization errors. | Optional | Not done. If the Zumo is more than 10 cm from the path, the lap stops. |
 
 ## 4. Crop-field operation using gray
@@ -70,10 +70,10 @@ The professor said that the topics of the Analysis and Design of Algorithms modu
 | REQ-LOC-06 | The terrain shall become progressively darker as the radial distance from the white reference corner increases. | Environment | Gradient board. |
 | REQ-LOC-07 | The system shall perform a calibration procedure that relates reflectance sensor measurements to known radial distances from the white reference corner. | Partial | The procedure exists: Stage 1 `zumo_tools.py fit`, and the `S3 raw` and `r_cam` printout. The values in `GRAY_CAL` are placeholders. |
 | REQ-LOC-08 | The calibration procedure shall include measurements from representative positions distributed throughout the 1.5 m × 1.5 m terrain. | Partial | The procedure supports it. The measurements are not done yet. |
-| REQ-LOC-09 | The system shall combine measurements from multiple reflectance sensors to determine a representative floor reflectance measurement. | Partial | `zumo_tools.py estimate` and `AlphaAngle_Zumo` use all five sensors. The waypoint mode uses only S3. |
+| REQ-LOC-09 | The system shall combine measurements from multiple reflectance sensors to determine a representative floor reflectance measurement. | Done | The floor reading is the mean of S2, S3 and S4. `AlphaAngle_Zumo` uses all five sensors. |
 | REQ-LOC-10 | The system shall filter or average reflectance measurements to reduce sensor noise and short-term variations. | Done, not tested | Low-pass filter on the radius in `polar.c` (`R_FILTER`). |
-| REQ-LOC-11 | The system shall determine whether the current reflectance measurement falls within the calibrated reflectance range. | Missing | `gray_to_radius` clamps the value at the table ends and does not report it. |
-| REQ-LOC-12 | Measurements outside the calibrated range shall be identified as invalid or uncertain. | Missing | Same as REQ-LOC-11. A sensor timeout (2500 µs) also needs a flag. |
+| REQ-LOC-11 | The system shall determine whether the current reflectance measurement falls within the calibrated reflectance range. | Done | `gray_in_range` in `alpha.c` checks the reading against the calibration table. |
+| REQ-LOC-12 | Measurements outside the calibrated range shall be identified as invalid or uncertain. | Done | Out of range, the waypoint mode keeps the filtered radius and prints "out of range", and the alpha program prints "UNCERTAIN". |
 | REQ-LOC-13 | The system shall support a localization mode in which the stored calibration model is used to estimate the tractor's radial position. | Done, not tested | Clicked-waypoint mode of `WaypointLap_Zumo`. The professor asked for a demonstration on the gray-level track at the final presentation. |
 | REQ-LOC-14 | Additional localization information may include wheel encoder measurements, tractor orientation, or camera-based position measurements to identify excessive wheel slip or localization errors. | Partial | The waypoint mode uses the camera angle, and it prints `r_sensor` beside `r_cam`. It does not flag a mismatch. |
 
@@ -96,7 +96,7 @@ The professor said that the topics of the Analysis and Design of Algorithms modu
 
 | Algorithm | Required application | Status |
 |-----------|----------------------|--------|
-| Moving average | Filter camera position, proximity measurements, audio energy, reflectance readings, and IMU measurements. | Partial: reflectance has a low-pass filter. The camera pose has none (REQ-CAM-02). |
+| Moving average | Filter camera position, proximity measurements, audio energy, reflectance readings, and IMU measurements. | Done: camera pose (2 poses), floor reading (mean of 3 sensors and a low-pass filter). |
 | Goertzel | Efficient detection of the predefined crop-selection tones. | Done |
 | FFT | Full audio-spectrum analysis, noise estimation, calibration, and Goertzel verification. | Done |
 | ~~Dijkstra~~ | Removed (Analysis and Design of Algorithms module). | |
@@ -108,7 +108,7 @@ The course asks for FreeRTOS with the work split across the two cores, as in the
 | Board | Status |
 |-------|--------|
 | Zumo 2040 (`WaypointLap_Zumo`) | Done: SensorTask and CanTask on core 0, ControlTask on core 1. On 2026-12-02 it ran on the Zumo, received the pose by CAN and printed the timing (sensor 100 Hz, CAN 1 kHz, core 0 busy about 6 %). A full lap with this firmware is not done yet. |
-| Pico 2 W (`LocalPositioning`, `RetoMicPDS`) | Missing: both programs are a single loop without FreeRTOS. |
+| Pico 2 W (`LocalPositioning`) | Done: NetTask and CanTask on core 0, AudioTask on core 1. Tested on 2026-12-02: Wi-Fi, CAN with sequence numbers, and tone detection. `RetoMicPDS/pds_pico` stays a single-loop diagnostic firmware. |
 
 ## Professor feedback on the second delivery (grade 87)
 

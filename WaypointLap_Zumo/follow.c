@@ -9,6 +9,8 @@ static uint8_t psec[PATH_MAX_PTS];   // route index of the section that holds th
 static int wp_pt[ROUTE_MAX];         // path index of each route waypoint
 static int n_pts, n_route, near_pt, next_wp;
 static float last_l, last_r;        // last motor command, for the delay compensation
+static float hx[POSE_AVG_N], hy[POSE_AVG_N], hs[POSE_AVG_N], hc[POSE_AVG_N];   // last poses, heading as sin and cos
+static int n_hist, i_hist;
 
 static float wrap(float a) {
     while (a > PI_F) a -= 2.0f * PI_F;
@@ -33,6 +35,7 @@ int follow_init(const waypoint_t *wp, const int *route, int route_len) {
     near_pt = 0;
     next_wp = 1;
     last_l = last_r = 0.0f;
+    n_hist = i_hist = 0;
 
     float tx = 0.0f, ty = 0.0f;   // unit tangent at the end of the last section
     for (int k = 0; k < route_len - 1; k++) {
@@ -86,13 +89,38 @@ int follow_init(const waypoint_t *wp, const int *route, int route_len) {
     return n_pts;
 }
 
+void follow_stopped(void) {
+    last_l = last_r = 0.0f;
+    n_hist = i_hist = 0;
+}
+
 void follow_step(float x, float y, float heading, follow_out_t *o) {
-    // The pose is LATENCY_S old. Move it forward with the last motor command.
+    // Moving average of the last poses against the camera jitter. The heading is averaged
+    // as a unit vector, so 179 and -179 degrees give 180 and not 0.
+    hx[i_hist] = x;
+    hy[i_hist] = y;
+    hs[i_hist] = sinf(heading);
+    hc[i_hist] = cosf(heading);
+    i_hist = (i_hist + 1) % POSE_AVG_N;
+    if (n_hist < POSE_AVG_N) n_hist++;
+    float sx = 0.0f, sy = 0.0f, ss = 0.0f, sc = 0.0f;
+    for (int i = 0; i < n_hist; i++) {
+        sx += hx[i];
+        sy += hy[i];
+        ss += hs[i];
+        sc += hc[i];
+    }
+    x = sx / n_hist;
+    y = sy / n_hist;
+    heading = atan2f(ss, sc);
+
+    // The average is LATENCY_S plus (n - 1) / 2 camera periods old. Move it forward with the last motor command.
+    float age = LATENCY_S + 0.5f * (float)(n_hist - 1) * CAMERA_PERIOD_S;
     float v = (last_l + last_r) / 2.0f * M_PER_UNIT;
     float w = (last_r - last_l) / (2.0f * HALF_TRACK_M) * M_PER_UNIT;
-    x += v * LATENCY_S * cosf(heading + w * LATENCY_S / 2.0f);
-    y += v * LATENCY_S * sinf(heading + w * LATENCY_S / 2.0f);
-    heading += w * LATENCY_S;
+    x += v * age * cosf(heading + w * age / 2.0f);
+    y += v * age * sinf(heading + w * age / 2.0f);
+    heading += w * age;
 
     // Locate the tractor on the path. Search only a short window ahead, so the
     // progress never goes back and never jumps to a parallel lane.

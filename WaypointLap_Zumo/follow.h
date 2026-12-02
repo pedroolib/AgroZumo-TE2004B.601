@@ -28,6 +28,9 @@ typedef struct {
 #define HALF_TRACK_M    0.045f  // half the distance between the Zumo tracks
 #define K_TURN          1.15f   // > 1 turns harder, to make up for track slip
 #define LATENCY_S       0.15f   // camera pose age when it reaches the Zumo (frame_age_ms + CAN)
+#define POSE_AVG_N      2       // REQ-CAM-02: moving average over this many camera poses. In the host test,
+                                // 2 poses raise the max error from 15 to 26 mm, and 3 poses to 48 mm (fails)
+#define CAMERA_PERIOD_S 0.1f    // time between two poses (the Pico sent 10 per second on 2026-12-02)
 #define M_PER_UNIT      (0.5f / 6000.0f)   // track speed per motor unit, measure it (README)
 
 typedef struct {
@@ -47,6 +50,10 @@ int follow_init(const waypoint_t *wp, const int *route, int route_len);
 
 // One check: camera pose in, motor commands out. heading is in rad, counterclockwise from +x.
 void follow_step(float x, float y, float heading, follow_out_t *out);
+
+// Call after the motors stop outside follow_step (a work stop), so the delay compensation
+// and the pose average do not assume the old motion.
+void follow_stopped(void);
 
 // Path points, for the host test.
 int follow_path(const float **x, const float **y);

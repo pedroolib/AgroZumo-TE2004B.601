@@ -26,13 +26,16 @@ int main(void) {
         float r[ALPHA_N_SENSORS];
         line_sensors_read(raw);
         for (int i = 0; i < ALPHA_N_SENSORS; i++) r[i] = gray_to_radius(raw[i], GRAY_CAL, N_CAL);
-        float alpha = alpha_from_radii(r, SENSOR_SPACING_M);
+        float alpha = alpha_from_radii(r, SENSOR_POS_M);
+        int bad = 0;   // readings outside the calibrated range
+        for (int i = 0; i < ALPHA_N_SENSORS; i++) bad += !gray_in_range(raw[i], GRAY_CAL, N_CAL);
 
         printf("raw");
         for (int i = 0; i < ALPHA_N_SENSORS; i++) printf(" %4u", raw[i]);
         printf(" | r (m)");
         for (int i = 0; i < ALPHA_N_SENSORS; i++) printf(" %.4f", r[i]);
-        printf(" | alpha = %.1f deg\n", alpha);
+        printf(" | alpha = %.1f deg", alpha);
+        printf(bad ? " (UNCERTAIN: %d sensors outside the calibration)\n" : "\n", bad);
         sleep_ms(200);
     }
 }

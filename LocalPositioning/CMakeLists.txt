@@ -33,9 +33,17 @@ project(LocalPositioning C CXX ASM)
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
-# Add executable. Default name is the project name, version 0.1
+# FreeRTOS SMP on both RP2350 cores. Same kernel as WaypointLap_Zumo; the RP2350 port comes from
+# FreeRTOS-Kernel-Community-Supported-Ports at the commit that this kernel version pins.
+set(FREERTOS_HEAP 4 CACHE STRING "")
+include(${CMAKE_CURRENT_LIST_DIR}/../FreeRTOS-Kernel/portable/ThirdParty/Community-Supported-Ports/GCC/RP2350_ARM_NTZ/FreeRTOS_Kernel_import.cmake)
+add_library(freertos_config INTERFACE)
+target_include_directories(freertos_config INTERFACE ${CMAKE_CURRENT_LIST_DIR}/config)
 
-add_executable(LocalPositioning main.c mcp2515.c)
+# The tone detector comes from RetoMicPDS/pds_pico, which stays the diagnostic firmware (FFT viewer).
+set(MIC_SRC ${CMAKE_CURRENT_LIST_DIR}/../RetoMicPDS/pds_pico/src)
+add_executable(LocalPositioning main.c mcp2515.c
+        ${MIC_SRC}/adc_capture.c ${MIC_SRC}/goertzel.c ${MIC_SRC}/tone_detect.c)
 
 pico_set_program_name(LocalPositioning "LocalPositioning")
 pico_set_program_version(LocalPositioning "0.1")
@@ -48,11 +56,18 @@ pico_enable_stdio_usb(LocalPositioning 1)
 target_link_libraries(LocalPositioning
         pico_stdlib
         pico_cyw43_arch_lwip_poll
-        hardware_spi)
+        hardware_spi
+        hardware_adc
+        hardware_dma
+        hardware_irq
+        FreeRTOS-Kernel
+        FreeRTOS-Kernel-Heap4)
 
 # Add the standard include files to the build
 target_include_directories(LocalPositioning PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/config
+        ${MIC_SRC}
 )
 
 # Add any user requested libraries

@@ -4,15 +4,15 @@ Monorepo for the TE2004B.601 AgroZumo project. Each folder is a Raspberry Pi Pic
 
 | Folder | Firmware |
 |--------|----------|
-| `LocalPositioning/` | Local positioning node (CAN through MCP2515, lwIP) |
+| `LocalPositioning/` | Shield node on the Pico 2 W: camera pose and clicked waypoint over Wi-Fi, tone commands from the microphone, CAN through MCP2515. FreeRTOS on both cores. |
 | `LocalPositioning_Zumo/` | Zumo robot node (CAN through MCP2515, motors). Drives 50 cm in y. |
 | `WaypointLap_Zumo/` | Zumo robot node. Button A: one lap of the 14 track waypoints (second delivery). Clicked waypoint: drives to it on the gradient board with the line sensors. |
-| `FreeRTOS-Kernel/` | FreeRTOS SMP kernel V11.1, copied from the rp2040-freertos-smp-labs template. `WaypointLap_Zumo/` builds with it. |
+| `FreeRTOS-Kernel/` | FreeRTOS SMP kernel V11.1, copied from the rp2040-freertos-smp-labs template. `WaypointLap_Zumo/` builds with it. The RP2350 port for `LocalPositioning/` comes from FreeRTOS-Kernel-Community-Supported-Ports, at the commit that this kernel pins. |
 | `AlphaAngle_Zumo/` | Zumo program that measures the alpha angle with the five line sensors. |
 | `ZumoReflectanceStage1/` | Stage 1 reflectance experiment. Prints the five discharge times. `zumo_tools.py` captures rows and estimates the radius. |
 | `tools/` | PC tools: record waypoints, log runs and plot the route (`lp_tool.py`), click a waypoint on the gradient board (`waypoint_click.py`). |
 
-The Pico 2 W runs `LocalPositioning/` in both deliveries. The CAN message did not change.
+The Pico 2 W runs `LocalPositioning/`. `RetoMicPDS/pds_pico/` is the diagnostic firmware for the microphone: FFT viewer and threshold calibration.
 
 ## Connections
 
@@ -73,11 +73,14 @@ The Pico 2 W sends the position of ArUco marker 3 to the Zumo in one frame.
 | Field | Value |
 |-------|-------|
 | ID | `0x100` (standard 11-bit) |
-| DLC | 6 |
+| DLC | 7 |
 | D0-D1 | x in mm, int16, big-endian |
 | D2-D3 | y in mm, int16, big-endian |
 | D4-D5 | Angle in degrees, int16, big-endian |
+| D6 | Sequence number, 0 to 255, plus 1 for each frame |
 | Period | 100 ms. If no new camera position arrived, the Pico skips the frame. |
+
+The CAN CRC and ACK find damaged frames. The sequence number finds lost frames: the Zumo counts the gaps and prints them as `LPdata lost since start`. The Zumo also accepts DLC 6 from the older Pico firmware.
 
 For the gradient-board mode of `WaypointLap_Zumo/`, the Pico 2 W also forwards the waypoint from `tools/waypoint_click.py`. It sends each new waypoint 5 times, one frame per 100 ms.
 
@@ -87,6 +90,16 @@ For the gradient-board mode of `WaypointLap_Zumo/`, the Pico 2 W also forwards t
 | DLC | 8 |
 | D0-D3 | Waypoint x, y in mm, camera frame, int16, big-endian |
 | D4-D7 | White corner x, y in mm, camera frame, int16, big-endian |
+
+When the microphone detects a command tone, the Pico 2 W sends it 5 times, one frame per 100 ms. All 5 frames have the same sequence number, so the Zumo starts only one mission.
+
+| Field | Value |
+|-------|-------|
+| ID | `0x102` (standard 11-bit) |
+| DLC | 4 |
+| D0 | Crop field: 1 = A (1000 Hz tone), 2 = B (1600 Hz tone) |
+| D1-D2 | Tone amplitude in ADC counts, uint16, big-endian |
+| D3 | Sequence number, plus 1 for each new command |
 
 ## Build
 
@@ -146,15 +159,28 @@ The plot shows the numbered waypoints, the desired route and each run. The tool 
 
 ### How the Zumo follows the route
 
-At each camera frame (about 5 per second) the Zumo:
+At each camera frame (about 10 per second, measured on 2026-12-02) the Zumo:
 
-1. Moves the pose forward by `LATENCY_S`, because the pose is about 150 ms old.
-2. Finds the closest path point in the next 25 cm of the path. The progress never goes back, so the Zumo cannot skip a waypoint or jump to the next lane.
-3. Takes the target point 9 cm ahead on the path.
-4. Computes the pure pursuit curvature `k = 2 sin(alpha) / distance`, with alpha the angle from the heading to the target.
-5. Takes the speed from the speed profile: fast on straights, slow on turns, with braking before each turn.
-6. Sets left = v (1 - k b), right = v (1 + k b), with b half the track width.
-7. At the final waypoint, it stops.
+1. Averages the last 2 poses against the camera jitter (`POSE_AVG_N`, REQ-CAM-02). The heading is averaged as a unit vector.
+2. Moves the pose forward by `LATENCY_S` plus half a camera period, because the average is about 200 ms old.
+3. Finds the closest path point in the next 25 cm of the path. The progress never goes back, so the Zumo cannot skip a waypoint or jump to the next lane.
+4. Takes the target point 9 cm ahead on the path.
+5. Computes the pure pursuit curvature `k = 2 sin(alpha) / distance`, with alpha the angle from the heading to the target.
+6. Takes the speed from the speed profile: fast on straights, slow on turns, with braking before each turn.
+7. Sets left = v (1 - k b), right = v (1 + k b), with b half the track width.
+8. At the final waypoint, it stops.
+
+The average costs time in the turns. In the host test, 2 poses raise the largest distance from the path from 15 mm to 26 mm. 3 poses raise it to 48 mm, and the test fails.
+
+### Mission to a crop field (tone command)
+
+1. Put the Zumo on the barn waypoint (P14), with the marker in view.
+2. Play the tone of the crop field near the Pico 2 W: 1000 Hz for field A, 1600 Hz for field B (`RetoMicPDS/tools/tonos/`).
+3. The Zumo prints `Tone command: crop field A` and follows the lap route.
+4. At each waypoint of that field, it stops for 1.5 s. The stop counts as work done only if every pose in it is within 50 mm of the waypoint.
+5. It continues on the lap route back to the barn and prints how many work waypoints it completed.
+
+If the Zumo is more than 15 cm from P14, it does not start and asks you to move it. The fields are in `FIELD_A` and `FIELD_B` in `WaypointLap_Zumo/main.c`. The P numbers there are placeholders: set them to the crop fields of the farm drawing.
 
 The path is built once from the waypoint table. A straight section is a line. A turn section is the circle arc that starts tangent to the previous straight and ends on the exit waypoint. This keeps the Zumo over the track in the 90-degree and 180-degree turns.
 
@@ -191,11 +217,11 @@ cd WaypointLap_Zumo && gcc -O2 -I. test/test_polar.c polar.c -lm -o /tmp/test_po
 
 1. Read the five sensors (RC method, `line_sensors.c`). DN1 to DN5 are GP22 to GP18. The emitters are on GP26.
 2. Convert each reading to the distance r_i from the white corner with the calibration table `GRAY_CAL` in `main.c`.
-3. Sensor i is at s_i = (i - 3) d on the sensor line, with d the sensor spacing (`SENSOR_SPACING_M`).
+3. Sensor i is at s_i on the sensor line (`SENSOR_POS_M` in `alpha.h`). The positions come from the Stage 1 measurement: -45, -10, 0, 10 and 45 mm.
 4. The law of cosines gives r_i^2 = r_3^2 + 2 s_i r_3 sin(alpha) + s_i^2.
 5. Least squares over the five sensors: sin(alpha) = sum s_i (r_i^2 - r_3^2 - s_i^2) / (2 r_3 sum s_i^2).
 
-To calibrate, put S3 on the terrain at known distances from the white corner and write the raw S3 value in `GRAY_CAL`. The table in the repo holds placeholder values. Measure `SENSOR_SPACING_M` on your Zumo. The handout example uses 15 mm.
+To calibrate, put S3 on the terrain at known distances from the white corner and write the raw S3 value in `GRAY_CAL`. The table in the repo holds placeholder values. If a reading is outside the table, the program marks the angle as `UNCERTAIN`.
 
 This program does not use CAN. GP18 to GP22 are free because the MCP2515 uses GP0 to GP3.
 
@@ -215,25 +241,39 @@ To run it:
 1. Flash `LocalPositioning/` on the Pico 2 W and `WaypointLap_Zumo/` on the Zumo.
 2. Run `python3 tools/waypoint_click.py calibrate`. Place S3 on (0.10, 0.10), (1.40, 0.10) and (0.10, 1.40) m from the white corner, and press Enter at each point. The tool writes `tools/board.json`.
 3. Run `uv run --with matplotlib tools/waypoint_click.py click` and click a point. The Zumo prints `New waypoint`. If the marker is in view, the Zumo starts at once.
-4. Fill `GRAY_CAL` in `WaypointLap_Zumo/main.c`. While the Zumo waits, it prints `S3 raw` and `r_cam` (the radius from the camera) twice a second. Put the Zumo at several radii, copy the pairs sorted by reading, set `GRAY_CAL_PLACEHOLDER` to 0, and flash again.
+4. Fill `GRAY_CAL` in `WaypointLap_Zumo/main.c`. While the Zumo waits, it prints `floor raw` and `r_cam` (the radius from the camera) twice a second. The floor reading is the mean of S2, S3 and S4. Put the Zumo at several radii, copy the pairs sorted by reading, set `GRAY_CAL_PLACEHOLDER` to 0, and flash again.
 5. To stop a trip, press button A. The Zumo ignores a waypoint that you click during a lap or a trip.
 
 Measure `SENSOR_AHEAD_M` in `polar.h`, the distance from the turning center to S3. The calibration tool reads it from `polar.h`, and the Zumo uses it to place S3 from the marker position.
 
-## FreeRTOS on two cores (WaypointLap_Zumo)
+## FreeRTOS on two cores
 
-`WaypointLap_Zumo/` runs on FreeRTOS SMP (one scheduler for both RP2040 cores), as in Labs 1 and 2 of Activity 4. `config/FreeRTOSConfig.h` is the lab template with `configNUMBER_OF_CORES` set to 2. Each task has a fixed core (core affinity).
+Both boards run FreeRTOS SMP (one scheduler for both cores), as in Labs 1 and 2 of Activity 4.
+
+`WaypointLap_Zumo/` runs on the RP2040 of the Zumo. `config/FreeRTOSConfig.h` is the lab template with `configNUMBER_OF_CORES` set to 2. Each task has a fixed core (core affinity).
 
 | Task | Core | Priority | Work |
 |------|------|----------|------|
 | `SensorTask` | 0 | 3 | Reads the five line sensors every 10 ms. The read is a busy wait of up to 2.7 ms. |
-| `CanTask` | 0 | 2 | Reads the MCP2515 every 1 ms. Decodes the pose (0x100) and the waypoint (0x101). |
-| `ControlTask` | 1 | 2 | Waits for button A or a click. Runs the lap or the trip, sets the motors, and prints. |
+| `CanTask` | 0 | 2 | Reads the MCP2515 every 1 ms. Decodes the pose (0x100), the waypoint (0x101) and the tone command (0x102). |
+| `ControlTask` | 1 | 2 | Waits for button A, a tone or a click. Runs the lap, the mission or the trip, sets the motors, and prints. |
 
 Core 0 waits for the sensors and talks to the MCP2515. At the same time, core 1 does the control math and the USB prints. In the old single loop, each 10 ms step of the waypoint mode waited for the sensor read first. Now each new S3 sample starts one control step on core 1. During that step, core 0 reads the next sample.
 
-The tasks share data through three queues of length 1: the pose, the waypoint and the S3 sample. The writer uses `xQueueOverwrite`, so the reader always gets the latest value. `SensorTask` has the highest priority on core 0, so `CanTask` cannot interrupt the timing of the sensor discharge.
+The tasks share data through four queues of length 1: the pose, the waypoint, the tone command and the floor sample. The writer uses `xQueueOverwrite`, so the reader always gets the latest value. `SensorTask` has the highest priority on core 0, so `CanTask` cannot interrupt the timing of the sensor discharge.
 
 The Zumo prints the execution time of each task every 5 s while it waits, and once after each run. The line shows the average and maximum time per call, and the busy percent of each core. The `one core` value is the sum of both cores. It is the load of one core that does all the work. Use these lines for the time and efficiency analysis. The control time counts only `follow_step` or `polar_step`, not the prints.
 
 The CAN driver now also reads the second receive buffer (RXB1). The Pico 2 W sends the pose and the waypoint about 1 ms apart. If the first frame is still in RXB0, the second frame goes to RXB1. Without RXB1, that frame is lost.
+
+`LocalPositioning/` runs on the RP2350 of the Pico 2 W. Its `config/FreeRTOSConfig.h` adds the RP2350 settings (FPU on, no TrustZone).
+
+| Task | Core | Priority | Work |
+|------|------|----------|------|
+| `NetTask` | 0 | 2 | Wi-Fi and lwIP in poll mode. Parses the camera pose and the clicked waypoint. |
+| `CanTask` | 0 | 3 | Every 100 ms, sends the newest pose, the waypoint and the tone commands. |
+| `AudioTask` | 1 | 3 | Runs Goertzel on each 100 ms block of the microphone and queues each new tone command. |
+
+A CAN send without ACK can block for 1 s. In its own task, it does not stop the Wi-Fi or the audio. The ADC and the DMA fill the audio blocks on core 1, and `AudioTask` has 100 ms for each block. The pose and the waypoint use queues of length 1, because only the newest value matters. The tone commands use a queue of 4, because every command is an event.
+
+The Pico prints `Audio timing (core 1)` every 5 s: the Goertzel time per block, the overruns and the measured Fs. On 2026-12-02 it showed about 0.3 to 1 ms per 100 ms block, 0 overruns and 16000.0 Hz.

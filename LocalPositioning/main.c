@@ -1,11 +1,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "lwip/udp.h"
 #include "lwip/pbuf.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
 #include "mcp2515.h"
+#include "adc_capture.h"
+#include "tone_detect.h"
+
+// Shield firmware of the Pico 2 W. FreeRTOS SMP, three tasks on the two RP2350 cores:
+//   core 0  NetTask   (prio 2)  Wi-Fi and lwIP in poll mode: camera pose and clicked waypoint
+//           CanTask   (prio 3)  every 100 ms: sends the newest pose, the waypoint and the tone commands
+//   core 1  AudioTask (prio 3)  microphone: Goertzel on each 100 ms block, queues each new tone command
+// A CAN send without ACK blocks up to 1 s. In its own task, it does not stop the Wi-Fi or the audio.
+// RetoMicPDS/pds_pico stays the diagnostic firmware for the microphone (FFT viewer, threshold calibration).
 
 static const char *WIFI_SSID = "embedded";
 static const char *WIFI_PASSWORD = "12345678";
@@ -14,26 +27,30 @@ static const uint16_t TELEMETRY_PORT = 5000;
 // Our team's ArUco marker. The camera PC sends every team's markers.
 #define MARKER_ID 3
 
-// CAN-ID database, message 1: local positioning data (LPdata).
-//   ID  = 0x100, DLC = 6
-//   D0-D1 = x in mm (int16, big-endian)
-//   D2-D3 = y in mm (int16, big-endian)
-//   D4-D5 = angle in degrees (int16, big-endian)
-#define CAN_ID_LPDATA   0x100
-#define CAN_DLC_LPDATA  6
-#define CAN_PERIOD_MS   100
-
-// Message 2: waypoint for the gradient-board mode of WaypointLap_Zumo (from tools/waypoint_click.py).
-//   ID  = 0x101, DLC = 8
-//   D0-D3 = waypoint x, y in mm, D4-D7 = white corner x, y in mm (int16, big-endian), camera frame
+// CAN-ID database (int16 and uint16 values are big-endian)
+//   0x100 LPdata,   DLC 7: D0-D1 x in mm, D2-D3 y in mm, D4-D5 angle in degrees, D6 sequence number
+//   0x101 Waypoint, DLC 8: waypoint x, y in mm, white corner x, y in mm, camera frame (from tools/waypoint_click.py)
+//   0x102 Tone,     DLC 4: D0 crop field (1 = A, 2 = B), D1-D2 tone amplitude in ADC counts, D3 sequence number
+// The CAN CRC and ACK detect damaged frames. The sequence number lets the Zumo detect lost frames and repeats.
+#define CAN_ID_LPDATA     0x100
+#define CAN_DLC_LPDATA    7
 #define CAN_ID_WAYPOINT   0x101
 #define CAN_DLC_WAYPOINT  8
+#define CAN_ID_TONE       0x102
+#define CAN_DLC_TONE      4
+#define CAN_PERIOD_MS     100
 #define WAYPOINT_SENDS    5    // send each new waypoint this many times, in case one frame is lost
+#define TONE_SENDS        5    // the same for each tone command; the repeats keep the same sequence number
+#define AUDIO_STATS_BLOCKS 50  // print the audio timing every 50 blocks (5 s)
 
-static float lp_x, lp_y, lp_angle;
-static bool lp_new = false;   // true when a fresh position arrived since the last CAN send
-static float wp[4];           // waypoint x, y, corner x, y (m)
-static int wp_sends_left = 0;
+typedef struct { float x, y, angle; } pose_t;
+typedef struct { float x, y, cx, cy; } wp_t;          // waypoint and white corner (m)
+typedef struct { uint8_t field; uint16_t ampl; } tone_t;
+
+static QueueHandle_t pose_q, wp_q;   // length 1, the writer overwrites: only the newest value matters
+static QueueHandle_t tone_q;         // length 4: every tone command is an event, none may be lost
+
+// ---------------------------------------------------------------- core 0: Wi-Fi
 
 // Reads the number after "key": inside str. Returns false if the key is missing.
 static bool read_number(const char *str, const char *key, float *out) {
@@ -45,29 +62,30 @@ static bool read_number(const char *str, const char *key, float *out) {
 
 // Finds our marker in one JSON line such as:
 // {..."markers":[{"id":1,"x":-0.333,"y":-0.74,"angle":-78.0}],...}
-static bool parse_marker(const char *json, float *x, float *y, float *angle) {
+static bool parse_marker(const char *json, pose_t *p) {
     char needle[16];
     snprintf(needle, sizeof needle, "{\"id\":%d,", MARKER_ID);   // the brace and comma stop "id":1 matching "id":12
     const char *m = strstr(json, needle);
     if (m == NULL) return false;   // our marker is not in view
-    return read_number(m, "\"x\":", x) &&
-           read_number(m, "\"y\":", y) &&
-           read_number(m, "\"angle\":", angle);
+    return read_number(m, "\"x\":", &p->x) &&
+           read_number(m, "\"y\":", &p->y) &&
+           read_number(m, "\"angle\":", &p->angle);
 }
 
 // Finds our waypoint in a line such as:
 // {"waypoint":{"id":3,"x":0.12,"y":-0.30,"cx":-0.70,"cy":-0.65}}
-static bool parse_waypoint(const char *json, float out[4]) {
+static bool parse_waypoint(const char *json, wp_t *w) {
     char needle[32];
     snprintf(needle, sizeof needle, "\"waypoint\":{\"id\":%d,", MARKER_ID);
     const char *m = strstr(json, needle);
     if (m == NULL) return false;
-    return read_number(m, "\"x\":", &out[0]) &&
-           read_number(m, "\"y\":", &out[1]) &&
-           read_number(m, "\"cx\":", &out[2]) &&
-           read_number(m, "\"cy\":", &out[3]);
+    return read_number(m, "\"x\":", &w->x) &&
+           read_number(m, "\"y\":", &w->y) &&
+           read_number(m, "\"cx\":", &w->cx) &&
+           read_number(m, "\"cy\":", &w->cy);
 }
 
+// Poll mode: lwIP calls this from cyw43_arch_poll() inside NetTask, so the normal queue calls are safe.
 static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                           const ip_addr_t *addr, u16_t port) {
     (void)arg;
@@ -82,16 +100,38 @@ static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     json[n] = '\0';
     pbuf_free(p);
 
-    float x, y, angle;
-    if (parse_marker(json, &x, &y, &angle)) {
-        lp_x = x;
-        lp_y = y;
-        lp_angle = angle;
-        lp_new = true;
-    } else if (parse_waypoint(json, wp)) {
-        wp_sends_left = WAYPOINT_SENDS;
+    pose_t pose;
+    wp_t wp;
+    if (parse_marker(json, &pose)) xQueueOverwrite(pose_q, &pose);
+    else if (parse_waypoint(json, &wp)) xQueueOverwrite(wp_q, &wp);
+}
+
+static void NetTask(void *arg) {
+    (void)arg;
+    if (cyw43_arch_init()) {   // here, so the Wi-Fi interrupt runs on core 0 with this task
+        printf("Wi-Fi init failed\n");
+        vTaskDelete(NULL);
+    }
+    cyw43_arch_enable_sta_mode();
+    while (cyw43_arch_wifi_connect_timeout_ms(WIFI_SSID, WIFI_PASSWORD,
+                                              CYW43_AUTH_WPA2_AES_PSK, 30000) != 0) {
+        printf("Wi-Fi connect failed, retrying...\n");
+    }
+    printf("Connected\n");
+
+    // Without this, the radio delays broadcast packets by several seconds.
+    cyw43_wifi_pm(&cyw43_state, CYW43_NO_POWERSAVE_MODE);
+    struct udp_pcb *pcb = udp_new();
+    udp_bind(pcb, IP_ADDR_ANY, TELEMETRY_PORT);
+    udp_recv(pcb, on_udp_packet, NULL);
+
+    while (true) {
+        cyw43_arch_poll();
+        cyw43_arch_wait_for_work_until(make_timeout_time_ms(1));
     }
 }
+
+// ---------------------------------------------------------------- core 0: CAN
 
 static void put_int16(uint8_t *dst, int16_t v) {
     dst[0] = (uint8_t)((uint16_t)v >> 8);
@@ -129,25 +169,113 @@ static void send_frame(const can_frame_t *frame) {
     }
 }
 
-static void send_lpdata(void) {
-    int16_t x_mm = (int16_t)(lp_x * 1000.0f);
-    int16_t y_mm = (int16_t)(lp_y * 1000.0f);
-    int16_t ang = (int16_t)lp_angle;
-
+static void send_lpdata(const pose_t *p, uint8_t seq) {
     can_frame_t frame = { .id = CAN_ID_LPDATA, .dlc = CAN_DLC_LPDATA };
-    put_int16(&frame.data[0], x_mm);
-    put_int16(&frame.data[2], y_mm);
-    put_int16(&frame.data[4], ang);
-    printf("LP x=%.3f y=%.3f angle=%.1f | ", lp_x, lp_y, lp_angle);
+    put_int16(&frame.data[0], (int16_t)(p->x * 1000.0f));
+    put_int16(&frame.data[2], (int16_t)(p->y * 1000.0f));
+    put_int16(&frame.data[4], (int16_t)p->angle);
+    frame.data[6] = seq;
+    printf("LP x=%.3f y=%.3f angle=%.1f | ", p->x, p->y, p->angle);
     send_frame(&frame);
 }
 
-static void send_waypoint(void) {
+static void send_waypoint(const wp_t *w) {
     can_frame_t frame = { .id = CAN_ID_WAYPOINT, .dlc = CAN_DLC_WAYPOINT };
-    for (int i = 0; i < 4; i++) put_int16(&frame.data[2 * i], (int16_t)(wp[i] * 1000.0f));
-    printf("WP x=%.3f y=%.3f corner=%.3f,%.3f | ", wp[0], wp[1], wp[2], wp[3]);
+    const float v[4] = { w->x, w->y, w->cx, w->cy };
+    for (int i = 0; i < 4; i++) put_int16(&frame.data[2 * i], (int16_t)(v[i] * 1000.0f));
+    printf("WP x=%.3f y=%.3f corner=%.3f,%.3f | ", w->x, w->y, w->cx, w->cy);
     send_frame(&frame);
 }
+
+static void send_tone(const tone_t *t, uint8_t seq) {
+    can_frame_t frame = { .id = CAN_ID_TONE, .dlc = CAN_DLC_TONE };
+    frame.data[0] = t->field;
+    put_int16(&frame.data[1], (int16_t)t->ampl);   // same bytes as a uint16
+    frame.data[3] = seq;
+    printf("TONE field %c ampl=%u | ", t->field == 1 ? 'A' : 'B', t->ampl);
+    send_frame(&frame);
+}
+
+static void CanTask(void *arg) {
+    (void)arg;
+    TickType_t wake = xTaskGetTickCount();
+    uint8_t pose_seq = 0, tone_seq = 0;
+    wp_t wp;
+    tone_t tone;
+    int wp_left = 0, tone_left = 0;
+    while (true) {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(CAN_PERIOD_MS));
+        pose_t p;
+        // Send only fresh poses, so the Zumo can tell when the marker is lost.
+        if (xQueueReceive(pose_q, &p, 0) == pdTRUE) send_lpdata(&p, pose_seq++);
+        if (xQueueReceive(wp_q, &wp, 0) == pdTRUE) wp_left = WAYPOINT_SENDS;
+        if (wp_left > 0) {
+            wp_left--;
+            send_waypoint(&wp);
+        }
+        if (tone_left == 0 && xQueueReceive(tone_q, &tone, 0) == pdTRUE) {
+            tone_left = TONE_SENDS;
+            tone_seq++;
+        }
+        if (tone_left > 0) {
+            tone_left--;
+            send_tone(&tone, tone_seq);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- core 1: audio
+
+static float xblk[BLOCK_N];
+
+static void AudioTask(void *arg) {
+    (void)arg;
+    static tone_detector_t det;
+    tone_detector_init(&det, (float)FS_HZ);
+    adc_capture_init();   // here, so the DMA interrupt runs on core 1 with this task
+    adc_capture_start();
+
+    command_t prev = CMD_NONE;
+    uint32_t n = 0, us_sum = 0, us_max = 0;
+    while (true) {
+        const uint16_t *b = adc_capture_get_block();
+        if (b == NULL) {   // a new block arrives every 100 ms
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+        // Remove DC: the MAX4466 output sits at VCC/2.
+        float mean = 0.0f;
+        for (int i = 0; i < BLOCK_N; i++) mean += b[i];
+        mean /= BLOCK_N;
+        for (int i = 0; i < BLOCK_N; i++) xblk[i] = (float)b[i] - mean;
+
+        uint32_t t0 = time_us_32();
+        command_t cmd = tone_detector_process(&det, xblk, BLOCK_N);
+        uint32_t dt = time_us_32() - t0;
+        us_sum += dt;
+        if (dt > us_max) us_max = dt;
+
+        if (cmd != prev && cmd != CMD_NONE) {
+            tone_t t = { (uint8_t)(cmd + 1), (uint16_t)fminf(det.ampl[cmd], 65535.0f) };
+            if (xQueueSend(tone_q, &t, 0) != pdTRUE) printf("Tone queue full, command dropped\n");
+            printf("Tone %s: amplitude %.1f, other tone %.1f\n", TONE_NAMES[cmd],
+                   det.ampl[cmd], det.ampl[1 - cmd]);
+        }
+        prev = cmd;
+
+        if (++n == AUDIO_STATS_BLOCKS) {
+            adc_stats_t s;
+            adc_capture_get_stats(&s);
+            printf("Audio timing (core 1): %lu blocks, Goertzel avg %lu max %lu us of %u us, overruns %lu, fs %.1f Hz\n",
+                   (unsigned long)n, (unsigned long)(us_sum / n), (unsigned long)us_max,
+                   (unsigned)(BLOCK_N * 1000000ull / FS_HZ), (unsigned long)s.overruns, s.fs_measured_hz);
+            adc_capture_reset_stats();
+            n = us_sum = us_max = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- start
 
 int main(void) {
     stdio_init_all();
@@ -158,42 +286,29 @@ int main(void) {
     mcp2515_set_mode(MCP2515_MODE_NORMAL);
     printf("MCP2515 ready (500 kbps)\n");
 
-    if (cyw43_arch_init()) {
-        printf("Wi-Fi init failed\n");
-        return -1;
-    }
-    cyw43_arch_enable_sta_mode();
+    pose_q = xQueueCreate(1, sizeof(pose_t));
+    wp_q = xQueueCreate(1, sizeof(wp_t));
+    tone_q = xQueueCreate(4, sizeof(tone_t));
 
-    while (cyw43_arch_wifi_connect_timeout_ms(WIFI_SSID, WIFI_PASSWORD,
-                                              CYW43_AUTH_WPA2_AES_PSK, 30000) != 0) {
-        printf("Wi-Fi connect failed, retrying...\n");
-    }
-    printf("Connected\n");
+    TaskHandle_t net_h, can_h, audio_h;
+    xTaskCreate(NetTask, "Net", 2048, NULL, tskIDLE_PRIORITY + 2, &net_h);
+    xTaskCreate(CanTask, "CAN", 1024, NULL, tskIDLE_PRIORITY + 3, &can_h);
+    xTaskCreate(AudioTask, "Audio", 1024, NULL, tskIDLE_PRIORITY + 3, &audio_h);
+    vTaskCoreAffinitySet(net_h, 1 << 0);
+    vTaskCoreAffinitySet(can_h, 1 << 0);
+    vTaskCoreAffinitySet(audio_h, 1 << 1);
 
-    // Without this, the radio delays broadcast packets by several seconds.
-    cyw43_wifi_pm(&cyw43_state, CYW43_NO_POWERSAVE_MODE);
-    struct udp_pcb *pcb = udp_new();
-    udp_bind(pcb, IP_ADDR_ANY, TELEMETRY_PORT);
-    udp_recv(pcb, on_udp_packet, NULL);
+    printf("Starting scheduler: Net and CAN on core 0, Audio on core 1\n");
+    vTaskStartScheduler();
+    while (true) {}
+}
 
-    absolute_time_t next_send = make_timeout_time_ms(CAN_PERIOD_MS);
-    while (true) {
-        cyw43_arch_poll();
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
+    (void)task;
+    (void)name;
+    while (true) {}
+}
 
-        // Send from the main loop, not the UDP callback: a CAN send can block
-        // for up to 1 s when no node ACKs, and that would stall Wi-Fi.
-        if (absolute_time_diff_us(get_absolute_time(), next_send) <= 0) {
-            next_send = make_timeout_time_ms(CAN_PERIOD_MS);
-            if (lp_new) {   // send only fresh data, so the Zumo can tell when the marker is lost
-                lp_new = false;
-                send_lpdata();
-            }
-            if (wp_sends_left > 0) {
-                wp_sends_left--;
-                send_waypoint();
-            }
-        }
-
-        cyw43_arch_wait_for_work_until(make_timeout_time_ms(1));
-    }
+void vApplicationMallocFailedHook(void) {
+    while (true) {}
 }

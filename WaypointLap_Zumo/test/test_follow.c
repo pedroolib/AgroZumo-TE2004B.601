@@ -9,7 +9,7 @@
 #include "waypoints.h"
 
 #define DT          0.005    // simulation step, s
-#define CAM_PERIOD  0.2      // the camera sends about 5 poses per second
+#define CAM_PERIOD  CAMERA_PERIOD_S   // same rate that follow.c assumes for the pose average
 #define CAM_DELAY   0.15     // pose age when it reaches the Zumo
 #define SIM_M_PER_UNIT  (0.5 / 6000.0)   // assumed: full motor command = 0.5 m/s
 #define HIST        ((int)(CAM_DELAY / DT) + 1)
