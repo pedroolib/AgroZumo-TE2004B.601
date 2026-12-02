@@ -32,6 +32,8 @@ add_executable(pds_pico
     src/goertzel.c
     src/tone_detect.c
     src/fft.c
+    src/filters.c
+    src/noise.c
 )
 
 target_include_directories(pds_pico PRIVATE src)

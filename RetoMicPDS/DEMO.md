@@ -13,7 +13,7 @@ cd /home/pedrolib/Semestre/Embebidos/AgroZumo-TE2004B.601/RetoMicPDS
 1. Corre las pruebas en la PC. Todas deben decir `OK`.
 
    ```bash
-   gcc -O2 -Ipds_pico/src pds_pico/test/test_dsp.c pds_pico/src/goertzel.c pds_pico/src/fft.c pds_pico/src/tone_detect.c -lm -o test_dsp && ./test_dsp
+   gcc -O2 -Ipds_pico/src pds_pico/test/test_dsp.c pds_pico/src/goertzel.c pds_pico/src/fft.c pds_pico/src/tone_detect.c pds_pico/src/filters.c pds_pico/src/noise.c -lm -o test_dsp && ./test_dsp
    ```
 
 2. Compila el firmware.

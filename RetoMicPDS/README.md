@@ -1,9 +1,10 @@
-# Reto TE2004B — Módulo PDS · Fase 1 (revisión del viernes)
+# Reto TE2004B — Módulo PDS (acondicionamiento, ruido y filtros)
 
 Adquisición determinista del micrófono, mapeo de tonos + Goertzel y FFT de diagnóstico
 en una **Raspberry Pi Pico 2W** (C, Pico SDK 2.3.1), montada en la PCBTractor sobre el Zumo 2040.
 
-> En esta fase **no** hay ruido inyectado (REQ-AUD-03) ni filtros FIR/IIR (REQ-AUD-04/05), como pidió el profesor.
+> Fase de ruido: ruido AWGN + NOISEX-92, filtros FIR/IIR, calibración y rechazo por SNR.
+> Probado en la PC y compilado; **todavía no se ha probado en la Pico**. Los REQ-AUD de este archivo son los del PDF del módulo PDS.
 
 ## Correcciones del profesor (20/11/2026)
 
@@ -101,7 +102,7 @@ Después, conecta la Pico con BOOTSEL presionado y copia `pds_pico/build/pds_pic
 ## Pruebas en la PC (sin hardware)
 
 ```powershell
-gcc -O2 -Ipds_pico/src pds_pico/test/test_dsp.c pds_pico/src/goertzel.c pds_pico/src/fft.c pds_pico/src/tone_detect.c -lm -o test_dsp.exe; .\test_dsp.exe
+gcc -O2 -Ipds_pico/src pds_pico/test/test_dsp.c pds_pico/src/goertzel.c pds_pico/src/fft.c pds_pico/src/tone_detect.c pds_pico/src/filters.c pds_pico/src/noise.c -lm -o test_dsp.exe; .\test_dsp.exe
 ```
 
 Las pruebas verifican:
@@ -141,8 +142,41 @@ uv run --no-project --with numpy python tools/resample_wav.py --test
 
 Si prefieres no usar el visor, sirve cualquier monitor serie (el de VS Code o PuTTY) con los comandos `h g f r t c`.
 
-## Siguiente fase (todavía no implementado)
-- REQ-AUD-03: ruido AWGN y NoiseX-92. El remuestreo a 16 kHz ya existe (`tools/resample_wav.py`); falta la mezcla.
-- REQ-AUD-04/05: FIR multibanda y banco IIR de bicuadráticas. Se insertan entre la eliminación del DC y Goertzel, en `process_block()` de `main.c`, con búferes circulares.
-- REQ-AUD-08: estimación de SNR.
-- REQ-AUD-10: envío por CAN (MCP2515 en SPI0) hacia el Zumo 2040.
+## Fase de ruido
+
+Cadena por ventana de 100 ms:
+`ADC -> quitar DC -> [ruido] -> filtro FIR o IIR -> Goertzel -> umbral + SNR + dominancia + 300 ms`
+
+| Requisito | Implementación |
+|---|---|
+| REQ-AUD-03 | `noise.c`: AWGN (Box-Muller) + 2 s de `factory1` y 2 s de `destroyerengine` en flash (`noise_data.h`), misma potencia cada uno. Solo en `pds_pico`. |
+| REQ-AUD-04 | `filters.c`: FIR multibanda, Hamming, M = 400, cortes en tono ± 100 Hz, retardo 12.5 ms, búfer circular, 201 multiplicaciones por muestra. |
+| REQ-AUD-05 | `filters.c`: Butterworth de orden 2, pre-alabeo, pasa-banda de 100 Hz, bilineal, 2 bicuadráticas (Forma Directa II) por tono, ramas en paralelo. |
+| REQ-AUD-06 | Comando `t`: µs por muestra, MAC por muestra, carga de CPU y RAM del filtro. |
+| REQ-AUD-08 | SNR estimada sin filtrar (mínimo -12 dB), umbral calibrado, dominancia 4x, 300 ms. |
+| REQ-AUD-09 | El visor dibuja el espectro sin filtrar y el filtrado, y la SNR antes y después. |
+| REQ-AUD-10 | `LocalPositioning` filtra, calibra y manda el comando por CAN. |
+
+### Comandos de `pds_pico`
+
+| Tecla | Acción |
+|---|---|
+| `m` | Cambia entre FIR, IIR y sin filtro (recalibra: sin tono 1 s) |
+| `c` | Calibra el umbral (sin tono 1 s; con el ruido ya encendido si se va a probar con ruido) |
+| `n` | Prende o apaga el ruido inyectado |
+| `+` `-` | SNR del ruido en pasos de 5 dB |
+| `a` | Usa la amplitud del tono limpio que suena como referencia de la SNR |
+| `k` | Imprime h[n], b, a y el módulo de los polos |
+
+`LocalPositioning` acepta `c` y `m`. Calibra solo al arrancar (sin tono).
+
+### Herramientas
+
+- `pds_pico/test/snr_curve.c`: curva de detección contra SNR (sin filtro, FIR, IIR) en la PC.
+- `tools/gen_noise_header.py`: regenera `noise_data.h` con otros ruidos.
+- `matlab/prueba_ruido.m` y `matlab/generar_wavs_set.m`: prueba de ruido y WAVs para reproducir. Los WAV de [NOISEX-92](https://github.com/speechdnn/Noises/tree/master/NoiseX-92) se copian a la misma carpeta; no están en este repo.
+
+### Pendiente
+
+- Probar en la Pico: tiempos, `overruns` (ahora se envían dos espectros cada 500 ms) y detección con audio real.
+- Memoria de cálculo, diagrama de polos y ceros, gráficas y reporte.

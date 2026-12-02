@@ -12,11 +12,13 @@
 #include "mcp2515.h"
 #include "adc_capture.h"
 #include "tone_detect.h"
+#include "filters.h"
 
 // Shield firmware of the Pico 2 W. FreeRTOS SMP, three tasks on the two RP2350 cores:
 //   core 0  NetTask   (prio 2)  Wi-Fi and lwIP in poll mode: camera pose and clicked waypoint
 //           CanTask   (prio 3)  every 100 ms: sends the newest pose, the waypoint and the tone commands
-//   core 1  AudioTask (prio 3)  microphone: Goertzel on each 100 ms block, queues each new tone command
+//   core 1  AudioTask (prio 3)  microphone: FIR or IIR filter and Goertzel on each 100 ms block,
+//                               queues each new tone command. USB keys: c calibrate, m change filter
 // A CAN send without ACK blocks up to 1 s. In its own task, it does not stop the Wi-Fi or the audio.
 // RetoMicPDS/pds_pico stays the diagnostic firmware for the microphone (FFT viewer, threshold calibration).
 
@@ -42,6 +44,7 @@ static const uint16_t TELEMETRY_PORT = 5000;
 #define WAYPOINT_SENDS    5    // send each new waypoint this many times, in case one frame is lost
 #define TONE_SENDS        5    // the same for each tone command; the repeats keep the same sequence number
 #define AUDIO_STATS_BLOCKS 50  // print the audio timing every 50 blocks (5 s)
+#define AUDIO_SETTLE_BLOCKS 10 // skip the first second, then calibrate the threshold
 
 typedef struct { float x, y, angle; } pose_t;
 typedef struct { float x, y, cx, cy; } wp_t;          // waypoint and white corner (m)
@@ -226,18 +229,28 @@ static void CanTask(void *arg) {
 
 // ---------------------------------------------------------------- core 1: audio
 
-static float xblk[BLOCK_N];
+static float xblk[BLOCK_N], yblk[BLOCK_N];
+static filter_bank_t filt;   // static: too large for the task stack
 
 static void AudioTask(void *arg) {
     (void)arg;
     static tone_detector_t det;
     tone_detector_init(&det, (float)FS_HZ);
+    filter_bank_init(&filt, (float)FS_HZ, (filter_mode_t)FILTER_DEFAULT);
     adc_capture_init();   // here, so the DMA interrupt runs on core 1 with this task
     adc_capture_start();
 
     command_t prev = CMD_NONE;
     uint32_t n = 0, us_sum = 0, us_max = 0;
+    int settle = AUDIO_SETTLE_BLOCKS;
     while (true) {
+        int key = getchar_timeout_us(0);
+        if (key == 'm')
+            filter_bank_set_mode(&filt, (filter_mode_t)((filt.mode + 1) % FILTER_MODES));
+        if (key == 'c' || key == 'm') {   // a new filter changes the noise floor
+            tone_detector_calibrate(&det, DET_CAL_BLOCKS);
+            printf("Calibrating with filter %s: no tone for 1 s\n", FILTER_NAMES[filt.mode]);
+        }
         const uint16_t *b = adc_capture_get_block();
         if (b == NULL) {   // a new block arrives every 100 ms
             vTaskDelay(pdMS_TO_TICKS(2));
@@ -249,24 +262,37 @@ static void AudioTask(void *arg) {
         mean /= BLOCK_N;
         for (int i = 0; i < BLOCK_N; i++) xblk[i] = (float)b[i] - mean;
 
+        bool calibrating = det.cal_left > 0;
         uint32_t t0 = time_us_32();
-        command_t cmd = tone_detector_process(&det, xblk, BLOCK_N);
+        filter_bank_process(&filt, xblk, yblk, BLOCK_N);
+        command_t cmd = tone_detector_process(&det, yblk, xblk, BLOCK_N);
         uint32_t dt = time_us_32() - t0;
         us_sum += dt;
         if (dt > us_max) us_max = dt;
 
+        if (settle > 0) {   // ADC and filter start-up: no command yet
+            if (--settle == 0) {
+                tone_detector_calibrate(&det, DET_CAL_BLOCKS);
+                printf("Calibrating the tone threshold: no tone for 1 s\n");
+            }
+            continue;
+        }
+        if (calibrating && det.cal_left == 0)
+            printf("Threshold %.1f counts (noise max %.1f), filter %s\n",
+                   det.min_ampl, det.cal_max, FILTER_NAMES[filt.mode]);
+
         if (cmd != prev && cmd != CMD_NONE) {
             tone_t t = { (uint8_t)(cmd + 1), (uint16_t)fminf(det.ampl[cmd], 65535.0f) };
             if (xQueueSend(tone_q, &t, 0) != pdTRUE) printf("Tone queue full, command dropped\n");
-            printf("Tone %s: amplitude %.1f, other tone %.1f\n", TONE_NAMES[cmd],
-                   det.ampl[cmd], det.ampl[1 - cmd]);
+            printf("Tone %s: amplitude %.1f, other tone %.1f, SNR %.1f dB\n", TONE_NAMES[cmd],
+                   det.ampl[cmd], det.ampl[1 - cmd], det.snr_db);
         }
         prev = cmd;
 
         if (++n == AUDIO_STATS_BLOCKS) {
             adc_stats_t s;
             adc_capture_get_stats(&s);
-            printf("Audio timing (core 1): %lu blocks, Goertzel avg %lu max %lu us of %u us, overruns %lu, fs %.1f Hz\n",
+            printf("Audio timing (core 1): %lu blocks, filter+Goertzel avg %lu max %lu us of %u us, overruns %lu, fs %.1f Hz\n",
                    (unsigned long)n, (unsigned long)(us_sum / n), (unsigned long)us_max,
                    (unsigned)(BLOCK_N * 1000000ull / FS_HZ), (unsigned long)s.overruns, s.fs_measured_hz);
             adc_capture_reset_stats();

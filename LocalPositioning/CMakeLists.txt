@@ -43,7 +43,7 @@ target_include_directories(freertos_config INTERFACE ${CMAKE_CURRENT_LIST_DIR}/c
 # The tone detector comes from RetoMicPDS/pds_pico, which stays the diagnostic firmware (FFT viewer).
 set(MIC_SRC ${CMAKE_CURRENT_LIST_DIR}/../RetoMicPDS/pds_pico/src)
 add_executable(LocalPositioning main.c mcp2515.c
-        ${MIC_SRC}/adc_capture.c ${MIC_SRC}/goertzel.c ${MIC_SRC}/tone_detect.c)
+        ${MIC_SRC}/adc_capture.c ${MIC_SRC}/goertzel.c ${MIC_SRC}/tone_detect.c ${MIC_SRC}/filters.c)
 
 pico_set_program_name(LocalPositioning "LocalPositioning")
 pico_set_program_version(LocalPositioning "0.1")

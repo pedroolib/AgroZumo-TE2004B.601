@@ -21,6 +21,10 @@ typedef struct {
     float ampl[NUM_TONES];   /* amplitud del último bloque (cuentas ADC) */
     float rms;               /* RMS del bloque sin DC (referencia de energía total) */
     float min_ampl;          /* umbral de amplitud */
+    float snr_db;            /* SNR estimada del tono mas fuerte, antes del filtro */
+    float snr_out_db;        /* la misma estimacion despues del filtro */
+    int   cal_left;          /* bloques de calibracion que faltan (0 = no calibrando) */
+    float cal_max;           /* mayor amplitud vista durante la calibracion */
     int   candidate;         /* tono ganador en bloques consecutivos */
     int   run;               /* cuántos bloques seguidos lleva */
     command_t current;       /* comando confirmado */
@@ -31,8 +35,13 @@ extern const char *const TONE_NAMES[NUM_TONES];
 
 void tone_detector_init(tone_detector_t *d, float fs_hz);
 
-/* Procesa un bloque de n muestras (ya sin DC). Devuelve el comando confirmado
- * actual (CMD_NONE si no hay tono válido). */
-command_t tone_detector_process(tone_detector_t *d, const float *x, int n);
+/* Empieza a calibrar el umbral con los siguientes `blocks` bloques (sin tono).
+ * Mientras calibra no hay comando. */
+void tone_detector_calibrate(tone_detector_t *d, int blocks);
+
+/* Procesa un bloque de n muestras. x: senal filtrada (Goertzel). raw: senal sin
+ * filtrar y sin DC (estimacion de SNR); sin filtro, raw = x. Devuelve el comando
+ * confirmado actual (CMD_NONE si no hay tono valido). */
+command_t tone_detector_process(tone_detector_t *d, const float *x, const float *raw, int n);
 
 #endif
