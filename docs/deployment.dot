@@ -1,25 +1,44 @@
-digraph deployment {
-  rankdir=TB; nodesep=0.5; ranksep=0.55;
-  node [fontname="Helvetica", fontsize=13, shape=box3d]; edge [fontname="Helvetica", fontsize=11];
+// UML deployment diagram. Nodes are 3D boxes. Each connection is a plain line (no arrow)
+// through a box that names the interface.
+graph deployment {
+  rankdir=TB; nodesep=0.5; ranksep=0.45;
+  node [fontname="Helvetica", fontsize=13]; edge [fontname="Helvetica", fontsize=11];
+
   subgraph cluster_top { style=invis;
     subgraph cluster_pc { label="Camera PC"; fontname="Helvetica"; fontsize=14; style=dashed;
-      cpc [label="ArUco detection\nUDP broadcaster"]; }
+      cpc [shape=box3d, label="ArUco detection\nUDP broadcaster"]; }
     subgraph cluster_lap { label="Laptop"; fontname="Helvetica"; fontsize=14; style=dashed;
-      lp [label="lp_tool.py\nrecord / extract / log / plot"]; }
+      lp [shape=box3d, label="lp_tool.py\nwaypoint_click.py"]; }
   }
-  subgraph cluster_tractor { label="Tractor (PCBTractor board)"; fontname="Helvetica"; fontsize=14; style=dashed;
-    pico [label="Raspberry Pi Pico 2 W\nLocalPositioning.uf2\nJSON parse -> LPdata"];
-    can1 [label="MCP2515 + TJA1050\n8 MHz, 120 ohm (J1)"];
-    can2 [label="MCP2515 + TJA1050\n8 MHz, 120 ohm (J1)"];
-    zumo [label="Zumo 2040 (RP2040)\nWaypointLapZumo.uf2\nfollow.c + waypoints.h"];
-    mot [label="Left / right motors\nGP10, GP11, GP14, GP15"];
-    ls [label="Front sensor array\nDN1-DN5 = GP22-GP18\n(AlphaAngleZumo.uf2)"];
+
+  subgraph cluster_tractor { label="AgroZumo tractor (PCBTractor board, 4 AA batteries)"; fontname="Helvetica"; fontsize=14; style=dashed;
+    mic  [shape=box3d, label="MAX4466 microphone\n+ preamplifier"];
+    pico [shape=box3d, label="Raspberry Pi Pico 2 W (RP2350)\nLocalPositioning.uf2: JSON -> CAN\npds_pico.uf2: tone detection\n(separate firmware today)"];
+    can1 [shape=box3d, label="MCP2515 + TJA1050\n8 MHz, 120 ohm (J1)"];
+    can2 [shape=box3d, label="MCP2515 + TJA1050\n8 MHz, 120 ohm (J1)"];
+    zumo [shape=box3d, label="Zumo 2040 (RP2040)\nWaypointLapZumo.uf2\nFreeRTOS SMP, 2 cores"];
+    mot  [shape=box3d, label="Left / right motors"];
+    ls   [shape=box3d, label="Front sensor array\nDN1-DN5"];
   }
-  cpc -> lp [label="  UDP 5000"];
-  cpc -> pico [label="  Wi-Fi \"embedded\"\n  UDP port 5000"];
-  pico -> can1 [label="  SPI0 GP16-GP20"];
-  can1 -> can2 [label="  CAN 500 kbps\n  ID 0x100, DLC 6"];
-  can2 -> zumo [label="  SPI0 GP0-GP3, INT GP28"];
-  zumo -> mot [label="  PWM + direction"];
-  ls -> zumo [label="  RC timing"];
+
+  node [shape=box, style=filled, fillcolor="#eef3f8", fontsize=12];
+  i_udp1 [label="<<Wi-Fi>>\nUDP port 5000\nnetwork \"embedded\""];
+  i_udp2 [label="<<Wi-Fi>>\nUDP port 5000"];
+  i_adc  [label="<<analog>>\nADC0 (GP26)\n16 kHz"];
+  i_spi1 [label="<<SPI>>\nSPI0 GP16-GP19\nINT GP20"];
+  i_can  [label="<<CAN>>\n500 kbps\nID 0x100, 0x101"];
+  i_spi2 [label="<<SPI>>\nSPI0 GP0-GP3\nINT GP28"];
+  i_pwm  [label="<<PWM>>\nGP10, GP11,\nGP14, GP15"];
+  i_gpio [label="<<GPIO>>\nRC timing\nGP18-GP22, GP26"];
+
+  edge [dir=none];
+  cpc -- i_udp1 -- pico;
+  cpc -- i_udp2 -- lp;
+  lp -- i_udp1;
+  mic -- i_adc -- pico;
+  pico -- i_spi1 -- can1;
+  can1 -- i_can -- can2;
+  can2 -- i_spi2 -- zumo;
+  zumo -- i_pwm -- mot;
+  zumo -- i_gpio -- ls;
 }

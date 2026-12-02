@@ -1,29 +1,83 @@
+// UML activity diagram of one waypoint lap, with one swimlane (partition) per actor.
 digraph activity {
-  node [fontname="Helvetica", fontsize=10, shape=box, style=rounded]; edge [fontname="Helvetica", fontsize=9];
-  start [shape=circle, label="", width=0.25, style=filled, fillcolor=black];
-  build [label="Build path from waypoint table\n(lines + turn arcs, speed profile)"];
-  wait [label="Wait for button A\n(print pose and distance to P14)"];
-  rx [label="New LPdata frame on CAN?", shape=diamond, style=""];
-  to [label="No frame for 500 ms?", shape=diamond, style=""];
-  stop0 [label="Stop motors, wait for data"];
-  comp [label="Move pose forward by the camera delay"];
-  loc [label="Locate tractor on the current section\n(closest point in the next 25 cm)"];
-  wp [label="Passed the next waypoint?", shape=diamond, style=""];
-  pr [label="Print \"Reached waypoint Pn\""];
-  fin [label="Final waypoint P14?", shape=diamond, style=""];
-  target [label="Take target 9 cm ahead\nin the stored order"];
-  turn [label="Heading error > 70 deg?", shape=diamond, style=""];
-  pivot [label="Spin in place toward target"];
-  pp [label="Turn: k = 2 sin(alpha) / d\nSpeed: from profile (straight / turn)"];
-  set [label="Update left and right motor commands"];
-  done [label="Stop motors, print lap time"];
-  end [shape=doublecircle, label="", width=0.2, style=filled, fillcolor=black];
-  start -> build -> wait -> rx;
-  rx -> to [label="no"]; to -> rx [label="no"]; to -> stop0 [label="yes"]; stop0 -> rx;
+  rankdir=TB; newrank=true; nodesep=0.35; ranksep=0.4; compound=true;
+  node [fontname="Helvetica", fontsize=15, shape=box, style=rounded]; edge [fontname="Helvetica", fontsize=13];
+  graph [fontname="Helvetica", fontsize=17, labeljust=c];
+
+
+  subgraph cluster_cam { label="Camera PC"; style=filled; fillcolor="#f6f6f6";
+    t_cam [style=invis, shape=point, width=0]; b_cam [style=invis, shape=point, width=0];
+    detect [label="Detect ArUco\nmarker 3"];
+    bcast [label="Broadcast JSON pose\n(UDP 5000)"];
+  }
+
+  subgraph cluster_pico { label="Pico 2 W"; style=filled; fillcolor="#f6f6f6";
+    t_pico [style=invis, shape=point, width=0]; b_pico [style=invis, shape=point, width=0];
+    parse [label="Parse x, y, angle\nof marker 3"];
+    fresh [label="New pose since\nthe last send?", shape=diamond, style=""];
+    send [label="Send LPdata 0x100\n(every 100 ms)"];
+  }
+
+  subgraph cluster_z0 { label="Zumo core 0 (CanTask)"; style=filled; fillcolor="#eaf5ef";
+    t_z0 [style=invis, shape=point, width=0]; b_z0 [style=invis, shape=point, width=0];
+    poll [label="Read the MCP2515\n(every 1 ms)"];
+    decode [label="Decode the pose, move it\nto the turning center"];
+    q [label="Overwrite pose_q", shape=note, style=""];
+  }
+
+  subgraph cluster_z1 { label="Zumo core 1 (ControlTask)"; style=filled; fillcolor="#eaf0f9";
+    t_z1 [style=invis, shape=point, width=0]; b_z1 [style=invis, shape=point, width=0];
+    build [label="Build the path\n(lines + turn arcs,\nspeed profile)"];
+    wait [label="Wait for button A"];
+    rx [label="Pose within\n500 ms?", shape=diamond, style=""];
+    stop0 [label="Stop motors,\nwait for data"];
+    comp [label="Move pose forward\nby the camera delay"];
+    loc [label="Locate tractor on\nthe current section"];
+    wp [label="Passed the next\nwaypoint?", shape=diamond, style=""];
+    pr [label="Print\n\"Reached waypoint Pn\""];
+    fin [label="Final waypoint\nP14?", shape=diamond, style=""];
+    target [label="Take target 9 cm\nahead on the path"];
+    turn [label="Heading error\n> 70 deg?", shape=diamond, style=""];
+    pivot [label="Spin in place\ntoward target"];
+    pp [label="Pure pursuit:\nk = 2 sin(alpha) / d,\nspeed from profile"];
+    set [label="Update left and right\nmotor commands"];
+    done [label="Stop motors,\nprint lap time"];
+    end [shape=doublecircle, label="", width=0.25, style=filled, fillcolor=black];
+  }
+
+  subgraph cluster_op { label="Operator"; style=filled; fillcolor="#f6f6f6";
+    t_op [style=invis, shape=point, width=0]; b_op [style=invis, shape=point, width=0];
+    start [shape=circle, label="", width=0.3, style=filled, fillcolor=black];
+    place [label="Place the Zumo\non P14"];
+    press [label="Press button A"];
+  }
+
+  start -> place -> press;
+  press -> wait [label="button A"];
+  detect -> bcast; bcast -> parse [label="Wi-Fi"];
+  parse -> fresh;
+  fresh -> send [label="yes"];
+  fresh -> parse [label="no"];
+  send -> poll [label="CAN"];
+  poll -> decode -> q;
+  q -> rx [label="pose_q", style=dashed];
+
+  build -> wait -> rx;
+  rx -> stop0 [label="no"]; stop0 -> rx;
   rx -> comp [label="yes"]; comp -> loc -> wp;
   wp -> pr [label="yes"]; pr -> fin; wp -> fin [label="no"];
   fin -> done [label="yes"]; done -> end;
   fin -> target [label="no"]; target -> turn;
   turn -> pivot [label="yes"]; turn -> pp [label="no"];
   pivot -> set; pp -> set; set -> rx;
+
+  t_cam -> detect [style=invis]; bcast -> b_cam [style=invis];
+  t_pico -> parse [style=invis]; send -> b_pico [style=invis];
+  t_z0 -> poll [style=invis]; q -> b_z0 [style=invis];
+  t_z1 -> build [style=invis]; end -> b_z1 [style=invis]; set -> b_z1 [style=invis];
+  t_op -> start [style=invis]; press -> b_op [style=invis];
+  { rank=same; t_cam; t_pico; t_z0; t_z1; t_op; }
+  t_cam -> t_pico -> t_z0 -> t_z1 -> t_op [style=invis];
+  { rank=same; b_cam; b_pico; b_z0; b_z1; b_op; }
+  b_cam -> b_pico -> b_z0 -> b_z1 -> b_op [style=invis];
 }
