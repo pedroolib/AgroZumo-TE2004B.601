@@ -77,6 +77,10 @@ def cmd_calibrate(args):
     if abs(scale[0] - 1) > 0.05 or abs(scale[1] - 1) > 0.05 or abs(angle - 90) > 5:
         print("WARNING: the points do not match the board. Place S3 again and repeat.")
     print(f"Wrote {BOARD_JSON}")
+    c = board_to_camera({"o": o, "ex": ex, "ey": ey}, BOARD_M / 2, BOARD_M / 2)
+    print("Tone B drives to the board center. Copy these lines into WaypointLap_Zumo/main.c:")
+    for name, v in (("CORNER_X", o[0]), ("CORNER_Y", o[1]), ("CENTER_X", c[0]), ("CENTER_Y", c[1])):
+        print(f"#define BOARD_{name}  ({v:.3f}f)")
 
 
 def cmd_click(args):

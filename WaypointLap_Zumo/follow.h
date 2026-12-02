@@ -38,7 +38,6 @@ typedef struct {
 #define POSE_AVG_N      1       // camera poses in the moving average of the control (1 = off). The average
                                 // adds delay: in the host test 2 poses raised the max error from 15 to 26 mm,
                                 // 3 poses to 48 mm, and on the track 2 poses made the Zumo weave (2026-12-02).
-                                // REQ-CAM-02 is met in work_stop (main.c), where the Zumo stands still.
 #define CAMERA_PERIOD_S 0.1f    // time between two poses (the Pico sent 10 per second on 2026-12-02)
 #define M_PER_UNIT      (0.5f / 6000.0f)   // track speed per motor unit, measure it (README)
 

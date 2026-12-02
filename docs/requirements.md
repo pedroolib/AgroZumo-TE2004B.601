@@ -42,7 +42,7 @@ The professor said that the topics of the Analysis and Design of Algorithms modu
 | REQ-AUD-03 | The system shall apply a digital filter to the sampled audio or extracted signal-energy measurements to reduce noise and prevent unstable tone decisions. | Partial | A tone must win 3 windows in a row (300 ms), and the block mean is removed. The PDS professor asked for no FIR or IIR filter in this phase, so the filter waits for the noise phase. |
 | REQ-AUD-04 | The system shall use an algorithm to measure the spectral energy at each predefined command frequency. | Done | Goertzel with 100 ms windows (N = 1600). The FFT checks it. |
 | REQ-AUD-05 | The system shall reject ambiguous commands when two or more tone frequencies have similar magnitudes or when the signal-to-noise ratio is insufficient. | Done | The winner must be 4 times the other tone (about 12 dB) and above a calibrated threshold. |
-| REQ-AUD-06 | A valid tone command shall select the corresponding crop field as the tractor's destination. | Done, not tested | A tone starts a mission to field A or B when the Zumo is on P14. On 2026-12-02 the command reached the Zumo; a full mission did not run yet. The field waypoints are placeholders. |
+| REQ-AUD-06 | A valid tone command shall select the corresponding crop field as the tractor's destination. | Done, not tested | Tone A drives the Zumo to P14 (lap start). Tone B drives it to the center of the gradient board. Not tested on the track yet. |
 | ~~REQ-AUD-07~~ | Removed (Analysis and Design of Algorithms module). | | |
 
 ## 3. Crop-field operation using camera-based localization
@@ -52,10 +52,10 @@ The professor said that the topics of the Analysis and Design of Algorithms modu
 | REQ-CAM-01 | The ceiling-camera system shall estimate the tractor's x-coordinate, y-coordinate, and heading angle θ. | Environment | The camera PC sends x, y and angle for each marker. |
 | REQ-CAM-02 | A digital filter shall be applied to a window of consecutive position or heading measurements to reduce camera-position jitter. | Done, not tested | Moving average of the last 2 poses in `follow.c`, heading as a unit vector. 3 poses made the host test fail (48 mm), so 2 is the limit. |
 | REQ-CAM-03 | The tractor shall use the filtered position and orientation to calculate its distance and heading error relative to the next waypoint. | Done, not tested | Pure pursuit uses the averaged pose for the heading error to a point 9 cm ahead and the distance to the path. |
-| REQ-CAM-04 | A waypoint shall be considered reached only when the tractor remains within a specified tolerance for a defined time. | Done, not tested | In a mission, a work waypoint counts only if every pose in a 1.5 s stop is within 50 mm of it. |
+| REQ-CAM-04 | A waypoint shall be considered reached only when the tractor remains within a specified tolerance for a defined time. | Removed from the firmware | The crop-field mission was removed on 2026-12-02. Tone A and B now drive to P14 and to the board center. The old code is in commit f713c42. |
 | REQ-CAM-05 | The tractor may perform a simulated agricultural operation at designated waypoints, using the buzzer, and RGB LEDs to represent actions such as planting, inspecting, spraying, or harvesting. | Optional | Not done. |
-| REQ-CAM-06 | The tractor shall count and record the completed work waypoints. | Done, not tested | At the end of a mission, the Zumo prints the number and the list of completed work waypoints. |
-| REQ-CAM-07 | When all required field waypoints have been completed, the tractor shall follow a predefined route back to the barn. | Done, not tested | After the field, the mission continues on the lap route back to P14, the barn. |
+| REQ-CAM-06 | The tractor shall count and record the completed work waypoints. | Removed from the firmware | The crop-field mission was removed on 2026-12-02. Tone A and B now drive to P14 and to the board center. The old code is in commit f713c42. |
+| REQ-CAM-07 | When all required field waypoints have been completed, the tractor shall follow a predefined route back to the barn. | Removed from the firmware | The crop-field mission was removed on 2026-12-02. Tone A and B now drive to P14 and to the board center. The old code is in commit f713c42. |
 | REQ-CAM-08 | Additional localization information may include wheel encoder measurements, tractor orientation, to identify excessive wheel slip or localization errors. | Optional | Not done. If the Zumo is more than 10 cm from the path, the lap stops. |
 
 ## 4. Crop-field operation using gray

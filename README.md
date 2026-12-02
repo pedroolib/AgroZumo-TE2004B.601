@@ -91,7 +91,7 @@ For the gradient-board mode of `WaypointLap_Zumo/`, the Pico 2 W also forwards t
 | D0-D3 | Waypoint x, y in mm, camera frame, int16, big-endian |
 | D4-D7 | White corner x, y in mm, camera frame, int16, big-endian |
 
-When the microphone detects a command tone, the Pico 2 W sends it 5 times, one frame per 100 ms. All 5 frames have the same sequence number, so the Zumo starts only one mission.
+When the microphone detects a command tone, the Pico 2 W sends it 5 times, one frame per 100 ms. All 5 frames have the same sequence number, so the Zumo starts only one trip.
 
 | Field | Value |
 |-------|-------|
@@ -172,15 +172,23 @@ At each camera frame (about 10 per second, measured on 2026-12-02) the Zumo:
 
 The average costs time in the turns. In the host test, 2 poses raise the largest distance from the path from 15 mm to 26 mm. 3 poses raise it to 48 mm, and the test fails.
 
-### Mission to a crop field (tone command)
+### Tone commands
 
-1. Put the Zumo on the barn waypoint (P14), with the marker in view.
-2. Play the tone of the crop field near the Pico 2 W: 1000 Hz for field A, 1600 Hz for field B (`RetoMicPDS/tools/tonos/`).
-3. The Zumo prints `Tone command: crop field A` and follows the lap route.
-4. At each waypoint of that field, it stops for 1.5 s. The stop counts as work done only if every pose in it is within 50 mm of the waypoint.
-5. It continues on the lap route back to the barn and prints how many work waypoints it completed.
+Play a tone near the Pico 2 W (`RetoMicPDS/tools/tonos/`). The marker must be in view.
 
-If the Zumo is more than 15 cm from P14, it does not start and asks you to move it. The fields are in `FIELD_A` and `FIELD_B` in `WaypointLap_Zumo/main.c`. The P numbers there are placeholders: set them to the crop fields of the farm drawing.
+- Tone A (1000 Hz): the Zumo drives to P14, the start of the lap, with the camera only. It prints the distance from the turning center to P14 when it stops.
+- Tone B (1600 Hz): the Zumo drives S3 to the center of the gradient board, then runs the floor adjust, as after a click.
+
+The board center and the white corner are `BOARD_CENTER_*` and `BOARD_CORNER_*` in `WaypointLap_Zumo/main.c`. If you run `tools/waypoint_click.py calibrate` again, it prints new values for these lines.
+
+### Clicked waypoint and floor adjust
+
+1. Run `uv run --with matplotlib tools/waypoint_click.py click` on the laptop.
+2. Click a point inside the red square.
+3. The Zumo drives S3 to the point with the camera.
+4. Inside the green ring, the Zumo moves S3 along the ray until the floor reading matches the gray table.
+
+The floor adjust stops after `ADJUST_MAX_S` (10 s). The Zumo then stops where it is.
 
 The path is built once from the waypoint table. A straight section is a line. A turn section is the circle arc that starts tangent to the previous straight and ends on the exit waypoint. This keeps the Zumo over the track in the 90-degree and 180-degree turns.
 
@@ -256,7 +264,7 @@ Both boards run FreeRTOS SMP (one scheduler for both cores), as in Labs 1 and 2 
 |------|------|----------|------|
 | `SensorTask` | 0 | 3 | Reads the five line sensors every 10 ms. The read is a busy wait of up to 2.7 ms. |
 | `CanTask` | 0 | 2 | Reads the MCP2515 every 1 ms. Decodes the pose (0x100), the waypoint (0x101) and the tone command (0x102). |
-| `ControlTask` | 1 | 2 | Waits for button A, a tone or a click. Runs the lap, the mission or the trip, sets the motors, and prints. |
+| `ControlTask` | 1 | 2 | Waits for button A, a tone or a click. Runs the lap or the trip, sets the motors, and prints. |
 
 Core 0 waits for the sensors and talks to the MCP2515. At the same time, core 1 does the control math and the USB prints. In the old single loop, each 10 ms step of the waypoint mode waited for the sensor read first. Now each new S3 sample starts one control step on core 1. During that step, core 0 reads the next sample.
 

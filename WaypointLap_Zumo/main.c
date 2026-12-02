@@ -14,11 +14,12 @@
 #include "calib.h"
 #include <string.h>
 
-// Three ways to start, all in one program:
-//   button A          one lap of the 14 track waypoints (camera only)
-//   tone command      mission to crop field A or B: the lap route from the barn (P14), with a work stop
-//                     at each waypoint of that field, and back to the barn (tone from the Pico 2 W microphone)
-//   clicked waypoint  drive S3 to the waypoint on the gradient board (line sensors, tools/waypoint_click.py)
+// Ways to start, all in one program:
+//   button A          one lap of the 14 track waypoints (camera only). Held for 2 s: gray calibration
+//   tone A (1000 Hz)  drive to P14, the start of the lap (camera only)
+//   tone B (1600 Hz)  drive S3 to the center of the gradient board, then the floor adjust
+//   clicked waypoint  drive S3 to the waypoint on the gradient board (tools/waypoint_click.py),
+//                     then the floor adjust (at most ADJUST_MAX_S) and stop
 //
 // FreeRTOS SMP, three tasks on the two RP2040 cores:
 //   core 0  SensorTask  (prio 3)  reads the line sensors every 10 ms (busy wait, up to 2.7 ms)
@@ -44,19 +45,13 @@
 #define STEP_MS         10     // line sensor period = control period of the waypoint mode
 #define CAN_POLL_MS     1
 #define STATS_IDLE_MS   5000   // timing printout while the Zumo waits
-#define WORK_DWELL_MS   1500   // REQ-CAM-04: a work stop lasts this long ...
-#define WORK_TOL_M      0.05f  // ... and counts only if every pose in it is this close to the waypoint
-#define START_TOL_M     0.15f  // a tone mission starts only this close to the barn (P14)
 
-// Crop fields: the waypoints (P numbers of the track drawing) where a mission stops to work.
-// PLACEHOLDER: set them to the crop fields of the farm drawing.
-static const int FIELD_A[] = { 3, 4 };
-static const int FIELD_B[] = { 9, 10 };
-typedef struct { char name; const int *p; int n; } field_t;
-static const field_t FIELDS[2] = {
-    { 'A', FIELD_A, (int)(sizeof FIELD_A / sizeof FIELD_A[0]) },
-    { 'B', FIELD_B, (int)(sizeof FIELD_B / sizeof FIELD_B[0]) },
-};
+// Gradient board in the camera frame (m), from tools/board.json. If you run
+// `waypoint_click.py calibrate` again, copy the new lines it prints here.
+#define BOARD_CORNER_X  0.599f    // white corner
+#define BOARD_CORNER_Y  (-1.108f)
+#define BOARD_CENTER_X  0.001f    // center, 0.84 m from the white corner
+#define BOARD_CENTER_Y  (-0.531f)
 
 static const float DEG = 3.14159265f / 180.0f;
 
@@ -249,44 +244,11 @@ static float seconds_since(uint64_t t0_us) {
     return (time_us_64() - t0_us) / 1e6f;
 }
 
-static bool in_field(const field_t *f, int p_number) {
-    for (int i = 0; i < f->n; i++)
-        if (f->p[i] == p_number) return true;
-    return false;
-}
-
-// REQ-CAM-04: stop at a work waypoint for WORK_DWELL_MS. It counts as done only if the Zumo
-// stays within WORK_TOL_M of the waypoint for that time. REQ-CAM-02: the check uses the moving
-// average of all the poses in the stop. The Zumo stands still, so the average removes the camera
-// jitter without the delay that an average adds while it drives. Returns true when done.
-static bool work_stop(int p_number) {
-    motors_set_speeds(0, 0);
-    follow_stopped();
-    const waypoint_t *w = &WAYPOINTS[p_number - 1];
-    uint64_t t0 = time_us_64();
-    float sx = 0.0f, sy = 0.0f;
-    int n = 0;
-    while (time_us_64() - t0 < WORK_DWELL_MS * 1000ull) {
-        if (update_pose(pdMS_TO_TICKS(50))) {
-            sx += pose.x;
-            sy += pose.y;
-            n++;
-        }
-    }
-    float d = n ? hypotf(sx / n - w->x, sy / n - w->y) : 1e9f;
-    bool ok = n >= 3 && d <= WORK_TOL_M;   // at least 3 poses, so a lost marker does not count
-    printf("Work at P%d: %s (average of %d poses is %.0f mm from the waypoint, tolerance %.0f mm)\n",
-           p_number, ok ? "done" : "NOT counted", n, d * 1000.0f, WORK_TOL_M * 1000.0f);
-    return ok;
-}
-
-// Follows the route once. With a crop field, stops to work at its waypoints (a mission).
-// Returns the lap time in s, or -1 if the route was lost.
-static float run_lap(const field_t *field) {
+// Follows the route once. Returns the lap time in s, or -1 if the route was lost.
+static float run_lap(void) {
     xQueueReset(pose_q);   // drop a frame that is older than the start
     uint64_t t0 = time_us_64();
     bool waiting = false;
-    int done_wp[ROUTE_MAX], n_done = 0;   // REQ-CAM-06: record of the completed work waypoints
     while (true) {
         if (!update_pose(pdMS_TO_TICKS(LP_TIMEOUT_MS))) {
             // Safety stop: without fresh LPdata the Zumo cannot know where it is.
@@ -303,13 +265,7 @@ static float run_lap(const field_t *field) {
         follow_step(pose.x, pose.y, pose.heading, &o);
         stat_add(&st_control, (uint32_t)(time_us_64() - c0));
         float t = seconds_since(t0);
-        if (o.reached >= 0) {
-            int p_number = ROUTE[o.reached] + 1;
-            printf("Reached waypoint P%d at %.2f s\n", p_number, t);
-            if (field && !o.done && in_field(field, p_number) && work_stop(p_number))
-                done_wp[n_done++] = p_number;
-            if (field && !o.done && in_field(field, p_number)) continue;   // the pose is old after the stop
-        }
+        if (o.reached >= 0) printf("Reached waypoint P%d at %.2f s\n", ROUTE[o.reached] + 1, t);
         if (o.lost) {
             motors_set_speeds(0, 0);
             printf("Lost the route: %.0f mm from the path at %.2f s. Lap stopped.\n",
@@ -319,12 +275,6 @@ static float run_lap(const field_t *field) {
         if (o.done) {
             motors_set_speeds(0, 0);
             printf("Final waypoint P%d reached. LAP TIME %.2f s\n", ROUTE[ROUTE_LEN - 1] + 1, t);
-            if (field) {
-                printf("Mission to field %c done, back at the barn. Work waypoints completed: %d of %d (",
-                       field->name, n_done, field->n);
-                for (int i = 0; i < n_done; i++) printf(i ? ", P%d" : "P%d", done_wp[i]);
-                printf(")\n");
-            }
             return t;
         }
         motors_set_speeds(o.left, o.right);
@@ -339,7 +289,7 @@ static float run_lap(const field_t *field) {
 // reading moves S3 along the ray to where the board gray matches the table (GRAY_CAL).
 #define TRIP_TIMEOUT_S  40.0f   // a trip that does not arrive in this time stops
 #define ADJUST_MAX_M    0.05f   // the floor adjust runs only this close to the waypoint (camera) ...
-#define ADJUST_TRIES    2       // ... at most this many times
+#define ADJUST_MAX_S    10.0f   // ... and for at most this long, then the Zumo stops where it is
 #define ADJUST_MIN_M    GOTO_TOL_M   // a smaller move is below what the go-to-point mode can do
 
 // Radius of S3 from the white corner, seen by the camera.
@@ -359,8 +309,8 @@ static uint16_t floor_mean(void) {
 // One trip to (tx, ty) with the camera pose: go-to-point mode (go), or the polar path for the automatic
 // calibration. With acc, each camera pose is paired with the floor reading taken LATENCY_S before it
 // arrived, when the camera saw the Zumo, and the pair goes into the calibration.
-// Returns false if the trip stopped early (button A, no sensor sample, camera lost, timeout).
-static bool trip(float tx, float ty, bool go, uint64_t t0, cal_acc_t *acc) {
+// Returns false if the trip stopped early (button A, no sensor sample, camera lost, after timeout_s).
+static bool trip(float tx, float ty, bool go, uint64_t t0, cal_acc_t *acc, float timeout_s) {
     static sample_t ring[32];   // the last 320 ms of floor readings
     static int ring_i;
     const TickType_t sample_wait = pdMS_TO_TICKS(5 * STEP_MS);
@@ -383,9 +333,9 @@ static bool trip(float tx, float ty, bool go, uint64_t t0, cal_acc_t *acc) {
             printf("No line sensor sample for %d ms. Stopped.\n", 5 * STEP_MS);
             return false;
         }
-        if (seconds_since(start) > TRIP_TIMEOUT_S) {
+        if (seconds_since(start) > timeout_s) {
             motors_set_speeds(0, 0);
-            printf("Not there after %.0f s (S3 is %.0f mm away). Stopped.\n", TRIP_TIMEOUT_S,
+            printf("Not there after %.1f s (S3 is %.0f mm away). Stopped.\n", timeout_s,
                    hypotf(tx - s3_x(), ty - s3_y()) * 1000.0f);
             return false;
         }
@@ -425,22 +375,28 @@ static bool trip(float tx, float ty, bool go, uint64_t t0, cal_acc_t *acc) {
     return true;
 }
 
-// Drives S3 to the clicked waypoint with the camera, then adjusts the radius with the floor reading.
-// Button A stops it.
+// Drives S3 to the waypoint in wp with the camera, then adjusts the radius with the floor reading
+// for at most ADJUST_MAX_S. Button A stops it.
 static void go_to_waypoint(void) {
     if (!pose_fresh()) {
         printf("No camera pose. Trip not started.\n");
         return;
     }
     uint64_t t0 = time_us_64();
-    if (!trip(wp.wx, wp.wy, true, t0, NULL)) return;
+    if (!trip(wp.wx, wp.wy, true, t0, NULL, TRIP_TIMEOUT_S)) return;
     vTaskDelay(pdMS_TO_TICKS(300));   // let the camera see the Zumo stopped
     update_pose(0);
     float err = hypotf(s3_x() - wp.wx, s3_y() - wp.wy);
     printf("Camera trip done in %.2f s. Camera: S3 is %.0f mm from the waypoint.\n", seconds_since(t0), err * 1000.0f);
 
     float r_w = hypotf(wp.wx - wp.cx, wp.wy - wp.cy), th_w = atan2f(wp.wy - wp.cy, wp.wx - wp.cx);
-    for (int k = 0; k < ADJUST_TRIES; k++) {
+    uint64_t a0 = time_us_64();
+    for (int k = 0;; k++) {
+        float left_s = ADJUST_MAX_S - seconds_since(a0);
+        if (left_s <= 0.0f) {
+            printf("Floor adjust: %.0f s limit reached. Stopped here.\n", ADJUST_MAX_S);
+            break;
+        }
         if (r_w < cal_tab[0].radius_m || r_w > cal_tab[n_cal - 1].radius_m) {
             printf("Waypoint radius %.2f m is outside the calibrated range (%.2f to %.2f m): no floor adjust.\n",
                    r_w, cal_tab[0].radius_m, cal_tab[n_cal - 1].radius_m);
@@ -466,13 +422,34 @@ static void go_to_waypoint(void) {
             printf("Floor and camera differ by more than %.0f mm: adjust skipped.\n", ADJUST_MAX_M * 1000.0f);
             break;
         }
-        if (!trip(tx, ty, true, t0, NULL)) return;
+        bool arrived = trip(tx, ty, true, t0, NULL, left_s);   // stops by itself at the time limit
         vTaskDelay(pdMS_TO_TICKS(300));
         update_pose(0);
         err = hypotf(s3_x() - wp.wx, s3_y() - wp.wy);
+        if (!arrived) break;
     }
     printf("Waypoint reached in %.2f s. Camera: S3 is %.0f mm from the waypoint (radius %+.0f mm).\n",
            seconds_since(t0), err * 1000.0f, (r_cam() - r_w) * 1000.0f);
+}
+
+// Tone A: drives to P14, the start of the lap, with the camera. The go-to-point mode moves S3, so the
+// target is S3 in front of P14 along the lap heading: the turning center lands on P14 if the Zumo
+// arrives facing the lap direction, and within SENSOR_AHEAD_M of it otherwise.
+static void go_to_start(void) {
+    if (!pose_fresh()) {
+        printf("No camera pose. Trip not started.\n");
+        return;
+    }
+    const waypoint_t *p = &WAYPOINTS[ROUTE[0]];
+    float h = (ANGLE_SIGN * p->angle_deg + ANGLE_OFFSET_DEG) * DEG;
+    uint64_t t0 = time_us_64();
+    if (!trip(p->x + SENSOR_AHEAD_M * cosf(h), p->y + SENSOR_AHEAD_M * sinf(h), true, t0, NULL, TRIP_TIMEOUT_S))
+        return;
+    vTaskDelay(pdMS_TO_TICKS(300));   // let the camera see the Zumo stopped
+    update_pose(0);
+    printf("At the start in %.2f s. Camera: turning center %.0f mm from P%d, heading %.0f deg (lap %.0f deg).\n",
+           seconds_since(t0), hypotf(pose.x - p->x, pose.y - p->y) * 1000.0f, ROUTE[0] + 1,
+           pose.heading / DEG, h / DEG);
 }
 
 // REQ-LOC-07 and 08: automatic gray calibration. Start on the board diagonal, 0.8 to 1.2 m from the white
@@ -504,7 +481,7 @@ static void calibrate(void) {
         float th = th_d + OFFSET_DEG[ray] * DEG;
         wp.wx = wp.cx + r * cosf(th);
         wp.wy = wp.cy + r * sinf(th);
-        if (!trip(wp.wx, wp.wy, false, t0, &acc)) break;
+        if (!trip(wp.wx, wp.wy, false, t0, &acc, TRIP_TIMEOUT_S)) break;
     }
     motors_set_speeds(0, 0);
     gray_cal_t fit[CAL_BINS];
@@ -536,8 +513,7 @@ static void ControlTask(void *arg) {
         // the Zumo on the start waypoint, and the floor reading to fill GRAY_CAL.
         const waypoint_t *start = &WAYPOINTS[ROUTE[0]];
         uint64_t next_print = time_us_64(), next_stats = time_us_64() + STATS_IDLE_MS * 1000ull;
-        bool lap = false, calib = false;
-        const field_t *field = NULL;
+        bool lap = false, calib = false, to_start = false;
         while (true) {
             update_pose(pdMS_TO_TICKS(10));   // also paces this loop
             if (button_a_pressed()) {   // short press: lap. Held for 2 s: automatic gray calibration
@@ -549,18 +525,17 @@ static void ControlTask(void *arg) {
             }
             tone_t tone;
             if (xQueueReceive(tone_q, &tone, 0) == pdTRUE) {
-                const field_t *f = &FIELDS[tone.field - 1];
-                printf("Tone command: crop field %c (amplitude %u)\n", f->name, tone.ampl);
-                float d = hypotf(pose.x - start->x, pose.y - start->y);
+                printf("Tone %c (amplitude %u): %s\n", tone.field == 1 ? 'A' : 'B', tone.ampl,
+                       tone.field == 1 ? "go to the lap start" : "go to the center of the gradient board");
                 if (!pose_fresh()) {
                     printf("No camera pose. Is the marker in view?\n");
-                } else if (d > START_TOL_M) {
-                    printf("The Zumo is %.0f mm from the barn (P%d). Put it there and play the tone again.\n",
-                           d * 1000.0f, ROUTE[0] + 1);
-                } else {
-                    field = f;
-                    lap = true;
+                } else if (tone.field == 1) {
+                    to_start = true;
                     break;
+                } else {
+                    wp = (wp_t){ BOARD_CENTER_X, BOARD_CENTER_Y, BOARD_CORNER_X, BOARD_CORNER_Y };
+                    wp_valid = true;
+                    break;   // a waypoint trip, as after a click
                 }
             }
             if (xQueueReceive(wp_q, &wp, 0) == pdTRUE) {
@@ -595,8 +570,9 @@ static void ControlTask(void *arg) {
             calibrate();
         } else if (lap) {
             wait_button_release();
-            if (field) printf("Mission to crop field %c: barn -> work stops at the field -> barn\n", field->name);
-            last_lap = run_lap(field);
+            last_lap = run_lap();
+        } else if (to_start) {
+            go_to_start();
         } else {
             go_to_waypoint();
         }
@@ -612,7 +588,8 @@ int main(void) {
     stdio_init_all();
     sleep_ms(3000);   // give the USB serial connection time to enumerate
 
-    printf("\n--- Zumo (FreeRTOS SMP): button A = waypoint lap, clicked waypoint = gradient board ---\n");
+    printf("\n--- Zumo (FreeRTOS SMP): button A = lap, tone A = go to P14, tone B = board center, "
+           "click = board waypoint ---\n");
     motors_init();
     motors_set_speeds(0, 0);
     line_sensors_init();
