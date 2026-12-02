@@ -334,32 +334,42 @@ static float run_lap(const field_t *field) {
     }
 }
 
-// Waypoint trip: the camera drives S3 near the waypoint, then a short radial leg ends on the waypoint
-// radius read from the floor. The bias (camera radius minus floor radius) is learned on the way, so the
-// floor reading gives the radius where this part of the board puts it.
-#define BIAS_ALPHA      0.1f    // per camera pose (10 per s): the bias follows the camera in about 1 s
-#define STAGE_M         0.06f   // the last leg starts this far before the waypoint, on its ray
-#define LAND_TOL_M      0.02f   // the camera trip repeats while the last leg would start farther than this
-#define LAND_TRIES      2
-#define FINAL_TOL_M     0.03f   // after the last leg, start again if the camera sees S3 farther than this ...
-#define FINAL_TRIES     2       // ... at most this many times
+// Waypoint trip, camera only: the go-to-point mode drives S3 to the waypoint with the camera pose.
+// Then, if S3 is within ADJUST_MAX_M and the waypoint radius is inside the calibrated table, the floor
+// reading moves S3 along the ray to where the board gray matches the table (GRAY_CAL).
+#define TRIP_TIMEOUT_S  40.0f   // a trip that does not arrive in this time stops
+#define ADJUST_MAX_M    0.05f   // the floor adjust runs only this close to the waypoint (camera) ...
+#define ADJUST_TRIES    2       // ... at most this many times
+#define ADJUST_MIN_M    GOTO_TOL_M   // a smaller move is below what the go-to-point mode can do
 
 // Radius of S3 from the white corner, seen by the camera.
 static float r_cam(void) { return hypotf(s3_x() - wp.cx, s3_y() - wp.cy); }
 
-// One trip of the polar controller to (tx, ty). The camera radius steers it, except on the radial part
-// of the last leg (last_leg), where the floor radius plus *bias steers and the bias stays fixed.
-// Each camera pose is paired with the floor reading taken LATENCY_S before it arrived, when the camera
-// saw the Zumo: with acc (automatic calibration) the pairs fill the table, otherwise they move the bias.
-// Returns false if the trip stopped early (button A, no sensor sample, camera lost).
-static bool trip(float tx, float ty, bool last_leg, float *bias, uint64_t t0, cal_acc_t *acc) {
+// Mean floor reading over 20 samples (200 ms). Call it with the Zumo stopped.
+static uint16_t floor_mean(void) {
+    uint32_t sum = 0, n = 0;
+    for (int i = 0; i < 20; i++)
+        if (xQueueReceive(sensor_q, &sample, pdMS_TO_TICKS(5 * STEP_MS)) == pdTRUE) {
+            sum += sample.floor;
+            n++;
+        }
+    return n ? (uint16_t)((sum + n / 2) / n) : 0;
+}
+
+// One trip to (tx, ty) with the camera pose: go-to-point mode (go), or the polar path for the automatic
+// calibration. With acc, each camera pose is paired with the floor reading taken LATENCY_S before it
+// arrived, when the camera saw the Zumo, and the pair goes into the calibration.
+// Returns false if the trip stopped early (button A, no sensor sample, camera lost, timeout).
+static bool trip(float tx, float ty, bool go, uint64_t t0, cal_acc_t *acc) {
     static sample_t ring[32];   // the last 320 ms of floor readings
     static int ring_i;
     const TickType_t sample_wait = pdMS_TO_TICKS(5 * STEP_MS);
     polar_t s;
-    (last_leg ? polar_start_last : polar_start)(&s, wp.cx, wp.cy, tx, ty, r_cam());
-    printf("Go: waypoint r=%.3f m theta=%.1f deg, radial leg ends at r=%.3f m, camera bias %+.0f mm\n",
-           s.r_w, s.th_w / DEG, s.r_stop, *bias * 1000.0f);
+    if (go) polar_start_goto(&s, tx, ty);
+    else polar_start(&s, wp.cx, wp.cy, tx, ty, r_cam());
+    printf("Go: target r=%.3f m theta=%.1f deg, %.0f mm away\n", hypotf(tx - wp.cx, ty - wp.cy),
+           atan2f(ty - wp.cy, tx - wp.cx) / DEG, hypotf(tx - s3_x(), ty - s3_y()) * 1000.0f);
+    uint64_t start = time_us_64();
     int n = 0;
     while (s.phase != POLAR_DONE && s.phase != POLAR_LOST) {
         if (button_a_pressed()) {
@@ -373,46 +383,38 @@ static bool trip(float tx, float ty, bool last_leg, float *bias, uint64_t t0, ca
             printf("No line sensor sample for %d ms. Stopped.\n", 5 * STEP_MS);
             return false;
         }
+        if (seconds_since(start) > TRIP_TIMEOUT_S) {
+            motors_set_speeds(0, 0);
+            printf("Not there after %.0f s (S3 is %.0f mm away). Stopped.\n", TRIP_TIMEOUT_S,
+                   hypotf(tx - s3_x(), ty - s3_y()) * 1000.0f);
+            return false;
+        }
         ring[ring_i] = sample;
         ring_i = (ring_i + 1) % 32;
         bool new_pose = update_pose(0);
         bool ok = pose_fresh();
-        if (new_pose && ok) {
-            // Pair the camera radius with the floor reading taken when the camera saw the Zumo
-            // (LATENCY_S before the pose arrived). During a spin S3 moves 5 cm in that time.
+        if (acc && new_pose && ok) {
             uint64_t seen = pose.t_us - (uint64_t)(LATENCY_S * 1e6f);
             for (int i = 0; i < 32; i++)
                 if (ring[i].t_us > seen ? ring[i].t_us - seen < 5000 : seen - ring[i].t_us < 5000) {
                     // Off the board edge the sensor reads like the white corner: samples far from the
                     // camera radius are dropped.
-                    float rc = r_cam(), r_then = gray_to_radius(ring[i].floor, cal_tab, n_cal);
-                    if (acc) {
-                        if (fabsf(r_then - rc) < CAL_OUTLIER_M) cal_add(acc, rc, ring[i].floor);
-                    } else if (!(last_leg && s.phase == POLAR_RADIAL) && gray_in_range(ring[i].floor, cal_tab, n_cal) &&
-                               fabsf(r_then + *bias - rc) < CAL_OUTLIER_M) {
-                        // Complementary filter: each camera pose pulls the bias a little toward the camera.
-                        *bias += BIAS_ALPHA * ((rc - r_then) - *bias);
-                    }
+                    float rc = r_cam();
+                    if (fabsf(gray_to_radius(ring[i].floor, cal_tab, n_cal) - rc) < CAL_OUTLIER_M)
+                        cal_add(acc, rc, ring[i].floor);
                     break;
                 }
         }
         int32_t l, r;
         uint64_t c0 = time_us_64();
-        // REQ-LOC-12: an uncertain reading does not move the radius. Out of range, or far from the camera
-        // (off the board), the camera radius steers. Without the camera, the filtered value is kept.
-        float r_sens = gray_to_radius(sample.floor, cal_tab, n_cal);
-        bool in_range = gray_in_range(sample.floor, cal_tab, n_cal) &&
-                        !(ok && fabsf(r_sens + *bias - r_cam()) > CAL_OUTLIER_M);
-        bool floor_steers = last_leg && s.phase == POLAR_RADIAL && in_range;
-        float r_meas = floor_steers ? r_sens + *bias : ok ? r_cam() : s.r_f;
-        polar_step(&s, r_meas, ok, s3_x(), s3_y(), pose.heading,
+        polar_step(&s, ok ? r_cam() : s.r_f, ok, s3_x(), s3_y(), pose.heading,
                    pose_age_s(), STEP_MS / 1000.0f, &l, &r);
         stat_add(&st_control, (uint32_t)(time_us_64() - c0));
         motors_set_speeds(l, r);
         if (++n % 10 == 0)   // 10 lines per second
-            printf("t=%.2f %-6s floor=%u%s r=%.3f/%.3f bias=%+.0f mm theta=%.1f/%.1f heading=%.0f%s L=%ld R=%ld\n",
-                   seconds_since(t0), polar_phase_name(s.phase), sample.floor, in_range ? "" : " (out of range)",
-                   s.r_f, s.r_w, *bias * 1000.0f, atan2f(s3_y() - wp.cy, s3_x() - wp.cx) / DEG, s.th_w / DEG,
+            printf("t=%.2f %-6s floor=%u r=%.3f theta=%.1f dist=%.0f mm heading=%.0f%s L=%ld R=%ld\n",
+                   seconds_since(t0), polar_phase_name(s.phase), sample.floor, r_cam(),
+                   atan2f(s3_y() - wp.cy, s3_x() - wp.cx) / DEG, hypotf(tx - s3_x(), ty - s3_y()) * 1000.0f,
                    pose.heading / DEG, ok ? "" : " (no camera)", (long)l, (long)r);
     }
     motors_set_speeds(0, 0);
@@ -423,53 +425,54 @@ static bool trip(float tx, float ty, bool last_leg, float *bias, uint64_t t0, ca
     return true;
 }
 
-// Drives S3 to the clicked waypoint: the camera brings it to the start of the last leg, STAGE_M before
-// the waypoint on its ray, and the floor reading ends the last leg on the waypoint radius.
+// Drives S3 to the clicked waypoint with the camera, then adjusts the radius with the floor reading.
 // Button A stops it.
 static void go_to_waypoint(void) {
-    if (xQueueReceive(sensor_q, &sample, pdMS_TO_TICKS(5 * STEP_MS)) != pdTRUE || !pose_fresh()) {
-        printf("No line sensor sample or no camera pose. Trip not started.\n");
+    if (!pose_fresh()) {
+        printf("No camera pose. Trip not started.\n");
         return;
     }
-    // Start with the full bias that the camera sees now, then let the filter follow it.
-    float bias = gray_in_range(sample.floor, cal_tab, n_cal) ? r_cam() - gray_to_radius(sample.floor, cal_tab, n_cal) : 0.0f;
-    float r_w = hypotf(wp.wx - wp.cx, wp.wy - wp.cy), th_w = atan2f(wp.wy - wp.cy, wp.wx - wp.cx);
-    int out = r_w < 0.95f ? -1 : 1;   // below 0.95 m the gray grows slowly: come from outside, toward the corner
-    float ux = out * cosf(th_w), uy = out * sinf(th_w);   // facing on the last leg
-    float qx = wp.cx + (r_w - out * STAGE_M) * cosf(th_w), qy = wp.cy + (r_w - out * STAGE_M) * sinf(th_w);
-    const float d = SENSOR_AHEAD_M;
     uint64_t t0 = time_us_64();
-    for (int k = 0; k <= FINAL_TRIES; k++) {
-        // The pivot at the start of the last leg moves S3 from (center + d * facing) to (center + d * u).
-        // After the arc of the camera trip the Zumo faces along the circle, so aim the trip where that
-        // pivot puts S3 on q. Then check it with the real heading and move again if needed.
-        float th_now = atan2f(s3_y() - wp.cy, s3_x() - wp.cx);
-        int dir = sinf(th_w - th_now) > 0.0f ? 1 : -1;
-        float tx = qx - d * ux - dir * d * sinf(th_w), ty = qy - d * uy + dir * d * cosf(th_w);
-        for (int j = 0; j <= LAND_TRIES; j++) {
-            if (!trip(tx, ty, false, &bias, t0, NULL)) return;
-            vTaskDelay(pdMS_TO_TICKS(300));   // let the camera see the Zumo stopped
-            update_pose(0);
-            float ex = s3_x() - d * cosf(pose.heading) + d * ux - qx, ey = s3_y() - d * sinf(pose.heading) + d * uy - qy;
-            if (hypotf(ex, ey) < LAND_TOL_M || j == LAND_TRIES) break;
-            printf("Camera: the last leg would start %.0f mm from its point. Moving again.\n", hypotf(ex, ey) * 1000.0f);
-            tx -= ex;
-            ty -= ey;
+    if (!trip(wp.wx, wp.wy, true, t0, NULL)) return;
+    vTaskDelay(pdMS_TO_TICKS(300));   // let the camera see the Zumo stopped
+    update_pose(0);
+    float err = hypotf(s3_x() - wp.wx, s3_y() - wp.wy);
+    printf("Camera trip done in %.2f s. Camera: S3 is %.0f mm from the waypoint.\n", seconds_since(t0), err * 1000.0f);
+
+    float r_w = hypotf(wp.wx - wp.cx, wp.wy - wp.cy), th_w = atan2f(wp.wy - wp.cy, wp.wx - wp.cx);
+    for (int k = 0; k < ADJUST_TRIES; k++) {
+        if (r_w < cal_tab[0].radius_m || r_w > cal_tab[n_cal - 1].radius_m) {
+            printf("Waypoint radius %.2f m is outside the calibrated range (%.2f to %.2f m): no floor adjust.\n",
+                   r_w, cal_tab[0].radius_m, cal_tab[n_cal - 1].radius_m);
+            break;
         }
-        if (!trip(wp.wx, wp.wy, true, &bias, t0, NULL)) return;
+        if (!pose_fresh() || err > ADJUST_MAX_M) {
+            printf("S3 is not within %.0f mm of the waypoint: no floor adjust.\n", ADJUST_MAX_M * 1000.0f);
+            break;
+        }
+        uint16_t reading = floor_mean();
+        if (!gray_in_range(reading, cal_tab, n_cal)) {
+            printf("Floor reading %u is outside the table: no floor adjust.\n", reading);
+            break;
+        }
+        // The floor says S3 is at r_floor. Move S3 on the ray by the difference, measured with the camera.
+        float r_floor = gray_to_radius(reading, cal_tab, n_cal), rt = r_cam() + (r_w - r_floor);
+        float tx = wp.cx + rt * cosf(th_w), ty = wp.cy + rt * sinf(th_w);
+        float move = hypotf(tx - s3_x(), ty - s3_y());
+        printf("Floor adjust %d: floor %u says r=%.3f m, waypoint r=%.3f m. Move %.0f mm.\n",
+               k + 1, reading, r_floor, r_w, move * 1000.0f);
+        if (move < ADJUST_MIN_M) break;
+        if (move > ADJUST_MAX_M) {
+            printf("Floor and camera differ by more than %.0f mm: adjust skipped.\n", ADJUST_MAX_M * 1000.0f);
+            break;
+        }
+        if (!trip(tx, ty, true, t0, NULL)) return;
         vTaskDelay(pdMS_TO_TICKS(300));
         update_pose(0);
-        float err = hypotf(s3_x() - wp.wx, s3_y() - wp.wy);
-        if (err <= FINAL_TOL_M || k == FINAL_TRIES || !pose_fresh()) {
-            printf("Waypoint reached in %.2f s after %d correction(s). Camera: S3 is %.0f mm from the waypoint "
-                   "(radius %+.0f mm, floor %u, bias %+.0f mm).\n",
-                   seconds_since(t0), k, err * 1000.0f, (r_cam() - r_w) * 1000.0f, sample.floor, bias * 1000.0f);
-            return;
-        }
-        printf("Camera: S3 is %.0f mm from the waypoint, more than %.0f mm. Correction %d of %d.\n",
-               err * 1000.0f, FINAL_TOL_M * 1000.0f, k + 1, FINAL_TRIES);
-        xQueueReceive(sensor_q, &sample, pdMS_TO_TICKS(5 * STEP_MS));
+        err = hypotf(s3_x() - wp.wx, s3_y() - wp.wy);
     }
+    printf("Waypoint reached in %.2f s. Camera: S3 is %.0f mm from the waypoint (radius %+.0f mm).\n",
+           seconds_since(t0), err * 1000.0f, (r_cam() - r_w) * 1000.0f);
 }
 
 // REQ-LOC-07 and 08: automatic gray calibration. Start on the board diagonal, 0.8 to 1.2 m from the white
@@ -495,14 +498,13 @@ static void calibrate(void) {
     memset(&acc, 0, sizeof acc);
     printf("Calibration: 5 rays from %.2f to %.2f m around the diagonal. Button A stops it.\n", R_IN, R_OUT);
     uint64_t t0 = time_us_64();
-    float bias = 0.0f;
     for (int k = 0; k < 10; k++) {   // in and out along each ray, zigzag: in, out, out, in, in, out ...
         int ray = k / 2;
         float r = ((ray % 2 == 0) == (k % 2 == 0)) ? R_IN : R_OUT;
         float th = th_d + OFFSET_DEG[ray] * DEG;
         wp.wx = wp.cx + r * cosf(th);
         wp.wy = wp.cy + r * sinf(th);
-        if (!trip(wp.wx, wp.wy, false, &bias, t0, &acc)) break;
+        if (!trip(wp.wx, wp.wy, false, t0, &acc)) break;
     }
     motors_set_speeds(0, 0);
     gray_cal_t fit[CAL_BINS];

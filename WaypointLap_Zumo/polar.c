@@ -7,7 +7,7 @@ static float wrap(float a) { return atan2f(sinf(a), cosf(a)); }
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 const char *polar_phase_name(polar_phase_t p) {
-    static const char *names[] = { "ALIGN", "RADIAL", "TURN", "ARC", "DONE", "LOST" };
+    static const char *names[] = { "ALIGN", "RADIAL", "TURN", "ARC", "FACE", "GOTO", "DONE", "LOST" };
     return names[p];
 }
 
@@ -22,11 +22,8 @@ void polar_start(polar_t *s, float cx, float cy, float wx, float wy, float r_mea
     if (fabsf(r_meas - s->r_w) < R_TOL_M) s->phase = POLAR_TURN;
 }
 
-void polar_start_last(polar_t *s, float cx, float cy, float wx, float wy, float r_meas) {
-    polar_start(s, cx, cy, wx, wy, r_meas);
-    s->last_leg = true;
-    s->r_stop = s->r_w;
-    s->phase = fabsf(r_meas - s->r_w) < R_TOL_M / 4.0f ? POLAR_DONE : POLAR_ALIGN;
+void polar_start_goto(polar_t *s, float wx, float wy) {
+    *s = (polar_t){ .phase = POLAR_FACE, .wx = wx, .wy = wy };
 }
 
 // Spins toward a heading error (rad). Returns true when the error is small.
@@ -68,7 +65,7 @@ void polar_step(polar_t *s, float r_meas, bool pose_ok, float x, float y, float 
 
     // Stall boost for the spins: if the camera heading does not move, push harder, step by step.
     // The board decides how much force a spin needs, so there is no fixed value to tune.
-    if ((s->phase == POLAR_ALIGN || s->phase == POLAR_TURN) && pose_ok) {
+    if ((s->phase == POLAR_ALIGN || s->phase == POLAR_TURN || s->phase == POLAR_FACE) && pose_ok) {
         if (fabsf(wrap(heading - s->ref_h)) > STALL_RAD) {   // it turns: lower the boost one step
             s->ref_h = heading;
             s->stall_s = 0.0f;
@@ -92,14 +89,9 @@ void polar_step(polar_t *s, float r_meas, bool pose_ok, float x, float y, float 
 
     case POLAR_RADIAL: {
         float left_m = s->out * (s->r_stop - s->r_f);
-        if (left_m <= 0.0f) { stop(s, s->last_leg ? POLAR_DONE : POLAR_TURN); break; }
+        if (left_m <= 0.0f) { stop(s, POLAR_TURN); break; }
         s->v = clampf(K_SLOW * left_m, V_MIN, V_RADIAL);
         float err = pose_ok ? wrap(th + (s->out > 0 ? 0.0f : PI) - hd) : 0.0f;   // no pose: straight
-        if (s->last_leg && pose_ok) {   // aim 10 cm past the waypoint on its ray, so S3 ends on the ray
-            float ax = s->cx + (s->r_w + s->out * 0.10f) * cosf(s->th_w);
-            float ay = s->cy + (s->r_w + s->out * 0.10f) * sinf(s->th_w);
-            err = wrap(atan2f(ay - py, ax - px) - hd);
-        }
         if (fabsf(err) > REALIGN_RAD) { stop(s, POLAR_ALIGN); break; }   // too far off: spin in place again
         // Both tracks forward: with one track backward at low speed the Zumo neither turns nor drives.
         s->w = clampf(K_HEADING * err, -s->v / HALF_TRACK_M, s->v / HALF_TRACK_M);
@@ -137,6 +129,26 @@ void polar_step(polar_t *s, float r_meas, bool pose_ok, float x, float y, float 
         float rc = s->r_w > SENSOR_AHEAD_M ? sqrtf(s->r_w * s->r_w - SENSOR_AHEAD_M * SENSOR_AHEAD_M) : s->r_w;
         s->w = s->dir * (s->v / rc + KP_ARC * (s->r_f - s->r_w) + KD_ARC * dr_dt);
         s->w = clampf(s->w, -s->v / HALF_TRACK_M, s->v / HALF_TRACK_M);   // both tracks forward, as on the radial leg
+        break;
+    }
+
+    case POLAR_FACE: {   // raw camera heading, like the other spins
+        if (!pose_ok) { s->v = s->w = 0.0f; break; }
+        float dist = hypotf(s->wx - x, s->wy - y);
+        if (dist < GOTO_TOL_M) { stop(s, POLAR_DONE); break; }
+        if (dist < FACE_DIST_M || pivot(s, wrap(atan2f(s->wy - y, s->wx - x) - heading))) stop(s, POLAR_GOTO);
+        break;
+    }
+
+    case POLAR_GOTO: {
+        if (!pose_ok) { s->v = s->w = 0.0f; break; }   // wait for the camera
+        float dx = s->wx - px, dy = s->wy - py, dist = hypotf(dx, dy);
+        if (dist < GOTO_TOL_M) { stop(s, POLAR_DONE); break; }
+        if (dist > FACE_DIST_M && fabsf(wrap(atan2f(dy, dx) - hd)) > FACE_RAD) { stop(s, POLAR_FACE); break; }
+        float k = fminf(K_GOTO, V_GOTO / dist);   // S3 speed toward the target, at most V_GOTO
+        float ux = k * dx, uy = k * dy;
+        s->v = ux * cosf(hd) + uy * sinf(hd);
+        s->w = clampf((uy * cosf(hd) - ux * sinf(hd)) / SENSOR_AHEAD_M, -W_PIVOT, W_PIVOT);
         break;
     }
 

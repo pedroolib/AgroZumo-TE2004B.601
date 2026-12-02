@@ -26,8 +26,8 @@ BOARD_JSON = ROOT / "tools" / "board.json"
 POLAR_H = ROOT / "WaypointLap_Zumo" / "polar.h"
 BOARD_M = 1.19   # side of the gradient board in the lab, measured on 2026-12-02 (the handout says at least 1.5 m)
 CAL_PTS = [(0.10, 0.10), (BOARD_M - 0.10, 0.10), (0.10, BOARD_M - 0.10)]
-R_MIN = 0.85   # below this the gray grows less than 1 count per cm, so the line sensors cannot tell the radius
-R_MAX = 1.10   # the radial leg overshoots 5 cm: 1.15 m stays inside GRAY_CAL (ends at 1.17 m) and on the board
+EDGE_M = 0.06   # a waypoint keeps this far from the board edges, so the whole Zumo stays on the board
+CAL_R = (0.75, 1.17)   # GRAY_CAL range: inside it the Zumo also adjusts the radius with the floor reading
 
 
 def s3_from_marker(x, y, a):
@@ -103,23 +103,24 @@ def cmd_click(args):
     y0 = BOARD_M - logo / 2 - h / 2
     # x grows to the left on this plot, so the image starts at the larger x to read the right way.
     ax.imshow(img, extent=(BOARD_M, BOARD_M - logo, y0, y0 + h), zorder=3)
-    for r in (R_MIN, R_MAX):   # clicks are accepted between these two circles
+    for r in CAL_R:   # between these two circles the floor reading adjusts the radius at the end
         ax.add_patch(plt.Circle((0, 0), r, fill=False, color="tab:green", lw=2))
+    ax.add_patch(plt.Rectangle((EDGE_M, EDGE_M), BOARD_M - 2 * EDGE_M, BOARD_M - 2 * EDGE_M,
+                               fill=False, ls="--", color="tab:red", lw=1))   # clicks are accepted inside
     # In the lab the x edge runs to the left of the white corner (calibration point 2), so x grows to
     # the left here: the screen then shows the board as you see it, white corner at the bottom right.
     ax.set(xlim=(BOARD_M, 0), ylim=(0, BOARD_M), xlabel="x (m)", ylabel="y (m)",
-           title="Click between the green circles (white corner at the bottom right)")
+           title="Click inside the red square. Green ring: floor adjust (white corner at the bottom right)")
     ax.set_aspect("equal")
     mark, = ax.plot([], [], "rx", ms=12, mew=3)
-    arc, = ax.plot([], [], "r--", lw=1)
 
     def on_click(ev):
         if ev.inaxes is not ax or ev.xdata is None:
             return
         x, y = ev.xdata, ev.ydata
         r, th = math.hypot(x, y), math.atan2(y, x)
-        if not R_MIN <= r <= R_MAX:
-            print(f"Rejected ({x:.2f}, {y:.2f}): r = {r:.2f} m, keep it between {R_MIN} and {R_MAX} m.")
+        if not (EDGE_M <= x <= BOARD_M - EDGE_M and EDGE_M <= y <= BOARD_M - EDGE_M):
+            print(f"Rejected ({x:.2f}, {y:.2f}): keep it {EDGE_M * 100:.0f} cm from the board edges.")
             return
         cx, cy = board_to_camera(board, x, y)
         msg = json.dumps({"waypoint": {"id": args.marker, "x": round(cx, 4), "y": round(cy, 4),
@@ -128,9 +129,8 @@ def cmd_click(args):
         for _ in range(3):   # UDP can drop a packet
             sock.sendto(msg.encode(), (args.dest, args.port))
         mark.set_data([x], [y])
-        a = [k * math.pi / 2 / 100 for k in range(101)]
-        arc.set_data([r * math.cos(t) for t in a], [r * math.sin(t) for t in a])
-        ax.set_title(f"Waypoint ({x:.2f}, {y:.2f}) m, r = {r:.2f} m, theta = {math.degrees(th):.0f} deg. Sent.")
+        ax.set_title(f"Waypoint ({x:.2f}, {y:.2f}) m, r = {r:.2f} m, theta = {math.degrees(th):.0f} deg. Sent"
+                     + (" (floor adjust)." if CAL_R[0] <= r <= CAL_R[1] else " (camera only)."))
         fig.canvas.draw_idle()
         print(f"Sent {msg} to {args.dest}:{args.port}")
 

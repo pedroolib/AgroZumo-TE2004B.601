@@ -35,8 +35,13 @@
 #define STALL_S          0.4f     // ... in this time. Then the spin command grows by BOOST_STEP
 #define BOOST_STEP       300.0f   // spinning in place needs more force than driving: 1300 drove but did not spin
 #define BOOST_MAX        3700.0f  // the spin command stops growing at MOTOR_MIN_CMD + BOOST_MAX
+#define V_GOTO           0.10f    // go-to-point: top speed (slow, so the tracks do not slip)
+#define K_GOTO           1.5f     // go-to-point: S3 speed (m/s) per m of distance
+#define GOTO_TOL_M       0.010f   // go-to-point: done when the camera puts S3 this close
+#define FACE_RAD         1.0f     // go-to-point: farther than FACE_DIST_M and more off than this, spin first
+#define FACE_DIST_M      0.10f
 
-typedef enum { POLAR_ALIGN, POLAR_RADIAL, POLAR_TURN, POLAR_ARC, POLAR_DONE, POLAR_LOST } polar_phase_t;
+typedef enum { POLAR_ALIGN, POLAR_RADIAL, POLAR_TURN, POLAR_ARC, POLAR_FACE, POLAR_GOTO, POLAR_DONE, POLAR_LOST } polar_phase_t;
 
 typedef struct {
     polar_phase_t phase;
@@ -50,15 +55,16 @@ typedef struct {
     float lost_s;         // time without a camera pose
     float boost, ref_h, stall_s;   // extra spin command, heading at the last check, time without turning
     int restarts;                  // arc restarts in this trip
-    bool last_leg;                 // the radial leg ends the trip on r_w, with no pivot after it
+    float wx, wy;                  // go-to-point target, camera frame (m)
 } polar_t;
 
 // Waypoint and corner in the camera frame. r_meas = first sensor radius (m).
 void polar_start(polar_t *s, float cx, float cy, float wx, float wy, float r_meas);
 
-// Last leg of a waypoint trip: S3 is already on the waypoint ray. Pivot along the ray, then drive
-// straight to the waypoint and stop when r_meas reaches r_w.
-void polar_start_last(polar_t *s, float cx, float cy, float wx, float wy, float r_meas);
+// Go-to-point with the camera only: spin to face the target if it is far and to the side, then drive
+// S3 straight to it. S3 is SENSOR_AHEAD_M in front of the turning center, so v and w can move it in any
+// direction: v = u . heading, w = (u x heading) / d, for the wanted S3 velocity u.
+void polar_start_goto(polar_t *s, float wx, float wy);
 
 // One control step.
 //   r_meas   radius from the line sensor (m)

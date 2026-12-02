@@ -37,7 +37,8 @@ static double run(const trip_t *c, int drop_camera, int last) {
     float px = 0, py = 0, ph = 0, rx_t = -1;
     polar_t s;
     double sx = x + SENSOR_AHEAD_M * cos(h), sy = y + SENSOR_AHEAD_M * sin(h);
-    (last ? polar_start_last : polar_start)(&s, CX, CY, wx, wy, hypot(sx - CX, sy - CY));
+    if (last) polar_start_goto(&s, (float)wx, (float)wy);
+    else polar_start(&s, CX, CY, wx, wy, hypot(sx - CX, sy - CY));
 
     double t = 0, next_cam = 0;
     for (int k = 0; t < 60.0 && s.phase != POLAR_DONE && s.phase != POLAR_LOST; k++, t += DT) {
@@ -68,7 +69,7 @@ static double run(const trip_t *c, int drop_camera, int last) {
     double err = hypot(sx - wx, sy - wy);
     radius_err = hypot(sx - CX, sy - CY) - c->rw;
     printf("r %.2f->%.2f  th %5.1f->%5.1f deg%s%s: %s in %4.1f s, S3 %3.0f mm from the waypoint (radius %+.0f mm)\n",
-           c->r0, c->rw, c->th0, c->thw, drop_camera ? " (camera off 2 s)" : "", last ? " (last leg)" : "",
+           c->r0, c->rw, c->th0, c->thw, drop_camera ? " (camera off 2 s)" : "", last ? " (go-to-point)" : "",
            polar_phase_name(s.phase), t, err * 1000.0, radius_err * 1000.0);
     assert(s.phase == POLAR_DONE);
     return err;
@@ -86,24 +87,12 @@ int main(void) {
     double worst = 0;
     for (unsigned i = 0; i < sizeof trips / sizeof trips[0]; i++) worst = fmax(worst, run(&trips[i], 0, 0));
     worst = fmax(worst, run(&trips[0], 1, 0));
-    // Last legs: after the camera trip S3 faces along the arc (dir), placed so that the pivot to the ray
-    // puts it 6 cm before the waypoint, 1 cm off the ray (main.c aims the camera trip like this).
-    const struct { double rw, thw; int out, dir; } legs[] = { { 1.00, 50, 1, 1 }, { 0.95, 30, -1, -1 }, { 1.10, 45, 1, -1 } };
-    double worst_last = 0, worst_radius = 0;
-    for (unsigned i = 0; i < sizeof legs / sizeof legs[0]; i++) {
-        double th = legs[i].thw * D2R, rq = legs[i].rw - legs[i].out * 0.06;
-        double qx = rq * cos(th) - 0.01 * sin(th), qy = rq * sin(th) + 0.01 * cos(th);   // landing point
-        double ux = legs[i].out * cos(th), uy = legs[i].out * sin(th);                    // facing after the pivot
-        double tx = -legs[i].dir * sin(th), ty = legs[i].dir * cos(th);                   // facing before it
-        double px = qx - SENSOR_AHEAD_M * ux + SENSOR_AHEAD_M * tx, py = qy - SENSOR_AHEAD_M * uy + SENSOR_AHEAD_M * ty;
-        trip_t c = { hypot(px, py), atan2(py, px) / D2R, atan2(ty, tx) / D2R, legs[i].rw, legs[i].thw };
-        worst_last = fmax(worst_last, run(&c, 0, 1));
-        worst_radius = fmax(worst_radius, fabs(radius_err));
-    }
-    // The floor reading sets the radius. The side error comes from the spin and the camera, and the
-    // correction trips in main.c remove it.
-    printf("Worst last leg error %.0f mm, radius part %.0f mm\n", worst_last * 1000.0, worst_radius * 1000.0);
-    assert(worst_radius < 0.010 && worst_last < 0.040);
+    // Go-to-point with the camera only, from several start headings.
+    const trip_t go[] = { { 0.90, 40, 0, 1.00, 45 }, { 1.00, 45, 200, 1.02, 47 }, { 0.50, 20, 90, 1.10, 60 }, { 1.10, 70, -90, 0.95, 30 } };
+    double worst_go = 0;
+    for (unsigned i = 0; i < sizeof go / sizeof go[0]; i++) worst_go = fmax(worst_go, run(&go[i], 0, 1));
+    printf("Worst go-to-point error %.0f mm\n", worst_go * 1000.0);
+    assert(worst_go < 0.02);
     printf("Worst error %.0f mm\n", worst * 1000.0);
     assert(worst < 0.05);
     return 0;
