@@ -36,7 +36,7 @@ typedef struct {
     int reached;           // route index of the waypoint reached at this check, or -1
     bool done;             // true when the tractor is at the final waypoint
     bool lost;             // true when the tractor is more than LOST_M from the path
-    float cross_track_m;   // distance from the tractor to the path
+     float cross_track_m;   // distance from the tractor to the path
 } follow_out_t;
 
 // Builds the path through wp[route[0]], wp[route[1]], ... and resets the progress.

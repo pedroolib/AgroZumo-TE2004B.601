@@ -6,9 +6,11 @@ Monorepo for the TE2004B.601 AgroZumo project. Each folder is a Raspberry Pi Pic
 |--------|----------|
 | `LocalPositioning/` | Local positioning node (CAN through MCP2515, lwIP) |
 | `LocalPositioning_Zumo/` | Zumo robot node (CAN through MCP2515, motors). Drives 50 cm in y. |
-| `WaypointLap_Zumo/` | Zumo robot node for the second delivery. Follows the 14 track waypoints for one lap. |
+| `WaypointLap_Zumo/` | Zumo robot node. Button A: one lap of the 14 track waypoints (second delivery). Clicked waypoint: drives to it on the gradient board with the line sensors. |
+| `FreeRTOS-Kernel/` | FreeRTOS SMP kernel V11.1, copied from the rp2040-freertos-smp-labs template. `WaypointLap_Zumo/` builds with it. |
 | `AlphaAngle_Zumo/` | Zumo program that measures the alpha angle with the five line sensors. |
-| `tools/` | PC tool to record waypoints, log runs and plot the route (`lp_tool.py`). |
+| `ZumoReflectanceStage1/` | Stage 1 reflectance experiment. Prints the five discharge times. `zumo_tools.py` captures rows and estimates the radius. |
+| `tools/` | PC tools: record waypoints, log runs and plot the route (`lp_tool.py`), click a waypoint on the gradient board (`waypoint_click.py`). |
 
 The Pico 2 W runs `LocalPositioning/` in both deliveries. The CAN message did not change.
 
@@ -75,6 +77,15 @@ The Pico 2 W sends the position of ArUco marker 3 to the Zumo in one frame.
 | D2-D3 | y in mm, int16, big-endian |
 | D4-D5 | Angle in degrees, int16, big-endian |
 | Period | 100 ms. If no new camera position arrived, the Pico skips the frame. |
+
+For the gradient-board mode of `WaypointLap_Zumo/`, the Pico 2 W also forwards the waypoint from `tools/waypoint_click.py`. It sends each new waypoint 5 times, one frame per 100 ms.
+
+| Field | Value |
+|-------|-------|
+| ID | `0x101` (standard 11-bit) |
+| DLC | 8 |
+| D0-D3 | Waypoint x, y in mm, camera frame, int16, big-endian |
+| D4-D7 | White corner x, y in mm, camera frame, int16, big-endian |
 
 ## Build
 
@@ -167,6 +178,10 @@ cd WaypointLap_Zumo && gcc -O2 -I. test/test_follow.c follow.c -lm -o /tmp/test_
 cd AlphaAngle_Zumo && gcc -I. test/test_alpha.c alpha.c -lm -o /tmp/test_alpha && /tmp/test_alpha
 ```
 
+```bash
+cd WaypointLap_Zumo && gcc -O2 -I. test/test_polar.c polar.c -lm -o /tmp/test_polar && /tmp/test_polar
+```
+
 `test_follow` simulates one lap. The camera sends 5 frames per second with a 150 ms delay and 3 mm and 2 degree noise. One track slips 5 %. If the Zumo skips a waypoint or goes more than 35 mm off the path, the test fails. `test_alpha` checks the handout example (alpha = 30 degrees).
 
 ## Alpha angle (gray-level terrain)
@@ -182,3 +197,42 @@ cd AlphaAngle_Zumo && gcc -I. test/test_alpha.c alpha.c -lm -o /tmp/test_alpha &
 To calibrate, put S3 on the terrain at known distances from the white corner and write the raw S3 value in `GRAY_CAL`. The table in the repo holds placeholder values. Measure `SENSOR_SPACING_M` on your Zumo. The handout example uses 15 mm.
 
 This program does not use CAN. GP18 to GP22 are free because the MCP2515 uses GP0 to GP3.
+
+## Waypoint with the line sensors (gradient board)
+
+`WaypointLap_Zumo/` also drives the center line sensor S3 to a waypoint that you click on the 1.5 m board. The board is white at one corner and darker with the distance r from that corner. The Zumo moves in polar coordinates (r, theta) around the white corner:
+
+1. ALIGN: the Zumo pivots to face away from the corner, or toward it.
+2. RADIAL: the Zumo drives straight until S3 reads the waypoint radius.
+3. TURN: the Zumo pivots 90 degrees, to the tangent of the circle.
+4. ARC: the Zumo follows the circle. The radius error from S3 steers it. The Zumo stops at the waypoint angle theta from the camera.
+
+The line sensor controls the motion. The camera gives the heading for the two pivots and the angle where the arc ends. If the marker is out of view, the radial leg and the arc continue. After 3 s without the camera, the Zumo stops.
+
+To run it:
+
+1. Flash `LocalPositioning/` on the Pico 2 W and `WaypointLap_Zumo/` on the Zumo.
+2. Run `python3 tools/waypoint_click.py calibrate`. Place S3 on (0.10, 0.10), (1.40, 0.10) and (0.10, 1.40) m from the white corner, and press Enter at each point. The tool writes `tools/board.json`.
+3. Run `uv run --with matplotlib tools/waypoint_click.py click` and click a point. The Zumo prints `New waypoint`. If the marker is in view, the Zumo starts at once.
+4. Fill `GRAY_CAL` in `WaypointLap_Zumo/main.c`. While the Zumo waits, it prints `S3 raw` and `r_cam` (the radius from the camera) twice a second. Put the Zumo at several radii, copy the pairs sorted by reading, set `GRAY_CAL_PLACEHOLDER` to 0, and flash again.
+5. To stop a trip, press button A. The Zumo ignores a waypoint that you click during a lap or a trip.
+
+Measure `SENSOR_AHEAD_M` in `polar.h`, the distance from the turning center to S3. The calibration tool reads it from `polar.h`, and the Zumo uses it to place S3 from the marker position.
+
+## FreeRTOS on two cores (WaypointLap_Zumo)
+
+`WaypointLap_Zumo/` runs on FreeRTOS SMP (one scheduler for both RP2040 cores), as in Labs 1 and 2 of Activity 4. `config/FreeRTOSConfig.h` is the lab template with `configNUMBER_OF_CORES` set to 2. Each task has a fixed core (core affinity).
+
+| Task | Core | Priority | Work |
+|------|------|----------|------|
+| `SensorTask` | 0 | 3 | Reads the five line sensors every 10 ms. The read is a busy wait of up to 2.7 ms. |
+| `CanTask` | 0 | 2 | Reads the MCP2515 every 1 ms. Decodes the pose (0x100) and the waypoint (0x101). |
+| `ControlTask` | 1 | 2 | Waits for button A or a click. Runs the lap or the trip, sets the motors, and prints. |
+
+The sensor wait and the SPI traffic on core 0 run at the same time as the control math and the USB prints on core 1. In the old single loop, each 10 ms step of the waypoint mode waited for the sensor read first. Now the control step on core 1 starts when a new S3 sample arrives, and the next sample is read on core 0 during that step.
+
+The tasks share data through three queues of length 1: the pose, the waypoint and the S3 sample. The writer uses `xQueueOverwrite`, so the reader always gets the latest value. `SensorTask` has the highest priority on core 0, so `CanTask` cannot interrupt the timing of the sensor discharge.
+
+The Zumo prints the execution time of each task every 5 s while it waits, and once after each run. The line shows the average and maximum time per call, and the busy percent of each core. The `one core` value is the sum of both cores, which is the load that one core would need for the same work. Use these lines for the time and efficiency analysis. The control time counts only `follow_step` or `polar_step`, not the prints.
+
+The CAN driver now also reads the second receive buffer (RXB1). The Pico 2 W sends the pose and the waypoint about 1 ms apart. Without RXB1, the second frame is lost when the first one is still in RXB0.

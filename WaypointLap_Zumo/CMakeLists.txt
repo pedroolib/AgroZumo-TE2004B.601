@@ -26,7 +26,15 @@ project(WaypointLapZumo C CXX ASM)
 
 pico_sdk_init()
 
-add_executable(WaypointLapZumo main.c follow.c mcp2515.c motors.c)
+# FreeRTOS SMP, same kernel and settings as the rp2040-freertos-smp-labs template
+set(FREERTOS_PORT GCC_RP2040 CACHE STRING "")
+set(FREERTOS_HEAP 4 CACHE STRING "")
+include(${CMAKE_CURRENT_LIST_DIR}/../FreeRTOS-Kernel/portable/ThirdParty/GCC/RP2040/FreeRTOS_Kernel_import.cmake)
+add_library(freertos_config INTERFACE)
+target_include_directories(freertos_config INTERFACE ${CMAKE_CURRENT_LIST_DIR}/config)
+
+add_executable(WaypointLapZumo main.c follow.c mcp2515.c motors.c polar.c
+        ../AlphaAngle_Zumo/line_sensors.c ../AlphaAngle_Zumo/alpha.c)
 
 pico_set_program_name(WaypointLapZumo "WaypointLapZumo")
 pico_set_program_version(WaypointLapZumo "0.1")
@@ -37,10 +45,14 @@ pico_enable_stdio_usb(WaypointLapZumo 1)
 target_link_libraries(WaypointLapZumo
         pico_stdlib
         hardware_spi
-        hardware_pwm)
+        hardware_pwm
+        FreeRTOS-Kernel
+        FreeRTOS-Kernel-Heap4)
 
 target_include_directories(WaypointLapZumo PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/config
+        ${CMAKE_CURRENT_LIST_DIR}/../AlphaAngle_Zumo
 )
 
 pico_add_extra_outputs(WaypointLapZumo)

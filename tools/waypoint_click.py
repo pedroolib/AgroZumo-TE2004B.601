@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Waypoint on the 1.5 m gradient board for the waypoint mode of WaypointLap_Zumo.
+
+Run it on a laptop joined to the "embedded" Wi-Fi network (same ufw rule as lp_tool.py).
+
+  calibrate  Place S3 (center line sensor) of the Zumo on three board points and
+             press Enter at each one: (0.10, 0.10), (1.40, 0.10) and (0.10, 1.40),
+             in m from the white corner, x along one edge and y along the other.
+             Writes tools/board.json (board to camera frame).
+  click      Opens the board. Each click sends that point as the waypoint, through
+             the Pico 2 W, to the Zumo. Needs matplotlib:
+             uv run --with matplotlib tools/waypoint_click.py click
+"""
+import argparse
+import json
+import math
+import re
+import select
+import socket
+import sys
+from pathlib import Path
+
+from lp_tool import ROOT, heading, mean_pose, open_socket, read_defines, read_marker
+
+BOARD_JSON = ROOT / "tools" / "board.json"
+POLAR_H = ROOT / "WaypointLap_Zumo" / "polar.h"
+BOARD_M = 1.5
+CAL_PTS = [(0.10, 0.10), (1.40, 0.10), (0.10, 1.40)]
+R_MIN, R_MAX = 0.15, 1.45   # r_max < 1.5 keeps the whole arc on the board
+
+
+def s3_from_marker(x, y, a):
+    """S3 position in the camera frame. The marker is behind the turning center, S3 is in front."""
+    sign, offset, marker_offset = read_defines()
+    ahead = float(re.search(r"#define SENSOR_AHEAD_M\s+(-?[\d.]+)f", POLAR_H.read_text()).group(1))
+    h = heading(a, sign, offset)
+    return x + (marker_offset + ahead) * math.cos(h), y + (marker_offset + ahead) * math.sin(h)
+
+
+def board_to_camera(b, x, y):
+    return b["o"][0] + x * b["ex"][0] + y * b["ey"][0], b["o"][1] + x * b["ex"][1] + y * b["ey"][1]
+
+
+def cmd_calibrate(args):
+    sock = open_socket(args.port)
+    pts = []
+    print(f"Listening on UDP {args.port} for marker {args.marker}.")
+    for bx, by in CAL_PTS:
+        print(f"Place S3 on ({bx:.2f}, {by:.2f}) m. Press Enter to save it.")
+        recent = []
+        while True:
+            ready, _, _ = select.select([sock, sys.stdin], [], [])
+            if sock in ready:
+                p = read_marker(sock, args.marker)
+                if p:
+                    recent = (recent + [p])[-10:]
+            if sys.stdin in ready:
+                sys.stdin.readline()
+                if recent:
+                    break
+                print("No pose of the marker yet. Is the marker in view?")
+        pts.append(s3_from_marker(*mean_pose(recent)))
+        print(f"  camera x={pts[-1][0]:.3f} y={pts[-1][1]:.3f}")
+
+    # camera = o + x * ex + y * ey. Two edges give ex and ey, so a mirrored camera image also works.
+    (x0, y0), (x1, y1), (x2, y2) = pts
+    span_x, span_y = CAL_PTS[1][0] - CAL_PTS[0][0], CAL_PTS[2][1] - CAL_PTS[0][1]
+    ex = ((x1 - x0) / span_x, (y1 - y0) / span_x)
+    ey = ((x2 - x0) / span_y, (y2 - y0) / span_y)
+    o = (x0 - CAL_PTS[0][0] * ex[0] - CAL_PTS[0][1] * ey[0], y0 - CAL_PTS[0][0] * ex[1] - CAL_PTS[0][1] * ey[1])
+    BOARD_JSON.write_text(json.dumps({"o": o, "ex": ex, "ey": ey}, indent=2))
+    scale = (math.hypot(*ex), math.hypot(*ey))
+    angle = math.degrees(math.acos(max(-1.0, min(1.0, (ex[0] * ey[0] + ex[1] * ey[1]) / (scale[0] * scale[1])))))
+    print(f"White corner at camera x={o[0]:.3f} y={o[1]:.3f}. Axis scale {scale[0]:.3f}, {scale[1]:.3f} "
+          f"(1.000 is exact). Angle between axes {angle:.1f} deg (90 is exact).")
+    if abs(scale[0] - 1) > 0.05 or abs(scale[1] - 1) > 0.05 or abs(angle - 90) > 5:
+        print("WARNING: the points do not match the board. Place S3 again and repeat.")
+    print(f"Wrote {BOARD_JSON}")
+
+
+def cmd_click(args):
+    import matplotlib.pyplot as plt
+
+    if not BOARD_JSON.exists():
+        sys.exit(f"{BOARD_JSON} is missing. Run calibrate first.")
+    board = json.loads(BOARD_JSON.read_text())
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+
+    fig, ax = plt.subplots(figsize=(7, 7))
+    n = 300
+    grid = [[math.hypot((i + 0.5) * BOARD_M / n, (j + 0.5) * BOARD_M / n) for i in range(n)] for j in range(n)]
+    ax.imshow(grid, cmap="gray_r", origin="lower", extent=(0, BOARD_M, 0, BOARD_M), vmin=0, vmax=BOARD_M * 1.5)
+    for r in (0.25, 0.5, 0.75, 1.0, 1.25):
+        ax.add_patch(plt.Circle((0, 0), r, fill=False, ls=":", color="tab:blue", lw=0.8))
+    ax.set(xlim=(0, BOARD_M), ylim=(0, BOARD_M), xlabel="x (m)", ylabel="y (m)",
+           title="Click to send the waypoint (white corner at 0, 0)")
+    ax.set_aspect("equal")
+    mark, = ax.plot([], [], "rx", ms=12, mew=3)
+    arc, = ax.plot([], [], "r--", lw=1)
+
+    def on_click(ev):
+        if ev.inaxes is not ax or ev.xdata is None:
+            return
+        x, y = ev.xdata, ev.ydata
+        r, th = math.hypot(x, y), math.atan2(y, x)
+        if not R_MIN <= r <= R_MAX:
+            print(f"Rejected ({x:.2f}, {y:.2f}): r = {r:.2f} m, keep it between {R_MIN} and {R_MAX} m.")
+            return
+        cx, cy = board_to_camera(board, x, y)
+        msg = json.dumps({"waypoint": {"id": args.marker, "x": round(cx, 4), "y": round(cy, 4),
+                                       "cx": round(board["o"][0], 4), "cy": round(board["o"][1], 4)}},
+                         separators=(",", ":"))   # no spaces: the Pico 2 W searches for "waypoint":{"id":3,
+        for _ in range(3):   # UDP can drop a packet
+            sock.sendto(msg.encode(), (args.dest, args.port))
+        mark.set_data([x], [y])
+        a = [k * math.pi / 2 / 100 for k in range(101)]
+        arc.set_data([r * math.cos(t) for t in a], [r * math.sin(t) for t in a])
+        ax.set_title(f"Waypoint ({x:.2f}, {y:.2f}) m, r = {r:.2f} m, theta = {math.degrees(th):.0f} deg. Sent.")
+        fig.canvas.draw_idle()
+        print(f"Sent {msg} to {args.dest}:{args.port}")
+
+    fig.canvas.mpl_connect("button_press_event", on_click)
+    plt.show()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--port", type=int, default=5000)
+    p.add_argument("--marker", type=int, default=3, help="our ArUco id, the Pico 2 W ignores other ids")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("calibrate")
+    c = sub.add_parser("click")
+    c.add_argument("--dest", default="255.255.255.255", help="Pico 2 W address, or broadcast")
+    args = p.parse_args()
+    {"calibrate": cmd_calibrate, "click": cmd_click}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

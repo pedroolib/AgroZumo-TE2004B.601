@@ -91,7 +91,8 @@ bool mcp2515_set_bitrate_500kbps_8mhz(void) {
     mcp2515_write_register(MCP2515_CNF2, 0x90);
     mcp2515_write_register(MCP2515_CNF3, 0x02);
     mcp2515_write_register(MCP2515_CANINTE, MCP2515_CANINTF_RX0IF);
-    mcp2515_write_register(MCP2515_RXB0CTRL, 0x60); // accept all messages, no filters/masks
+    mcp2515_write_register(MCP2515_RXB0CTRL, 0x64); // accept all messages, roll over into RXB1 when RXB0 is full
+    mcp2515_write_register(MCP2515_RXB1CTRL, 0x60); // accept all messages
     return true;
 }
 bool mcp2515_send_message(const can_frame_t *frame) {
@@ -119,18 +120,24 @@ bool mcp2515_send_message(const can_frame_t *frame) {
     return timeout > 0;
 }
 bool mcp2515_message_available(void) {
-    return (mcp2515_read_register(MCP2515_CANINTF) & MCP2515_CANINTF_RX0IF) != 0;
+    return (mcp2515_read_register(MCP2515_CANINTF) & (MCP2515_CANINTF_RX0IF | MCP2515_CANINTF_RX1IF)) != 0;
 }
+// Reads RXB0 first because it holds the older frame when both buffers are full.
 bool mcp2515_read_message(can_frame_t *frame) {
-    if (!mcp2515_message_available()) return false;
-    uint8_t sidh = mcp2515_read_register(MCP2515_RXB0SIDH);
-    uint8_t sidl = mcp2515_read_register(MCP2515_RXB0SIDL);
+    uint8_t intf = mcp2515_read_register(MCP2515_CANINTF);
+    uint8_t flag = (intf & MCP2515_CANINTF_RX0IF) ? MCP2515_CANINTF_RX0IF :
+                   (intf & MCP2515_CANINTF_RX1IF) ? MCP2515_CANINTF_RX1IF : 0;
+    if (flag == 0) return false;
+    uint8_t base = (flag == MCP2515_CANINTF_RX0IF) ? 0 : MCP2515_RXB1SIDH - MCP2515_RXB0SIDH;
+    uint8_t sidh = mcp2515_read_register(MCP2515_RXB0SIDH + base);
+    uint8_t sidl = mcp2515_read_register(MCP2515_RXB0SIDL + base);
     frame->id = ((uint32_t)sidh << 3) | (sidl >> 5);
 
-    frame->dlc = mcp2515_read_register(MCP2515_RXB0DLC) & 0x0F;
+    frame->dlc = mcp2515_read_register(MCP2515_RXB0DLC + base) & 0x0F;
+    if (frame->dlc > 8) frame->dlc = 8;
     for (uint8_t i = 0; i < frame->dlc; i++) {
-        frame->data[i] = mcp2515_read_register(MCP2515_RXB0D0 + i);
+        frame->data[i] = mcp2515_read_register(MCP2515_RXB0D0 + base + i);
     }
-    mcp2515_modify_register(MCP2515_CANINTF, MCP2515_CANINTF_RX0IF, 0x00);
+    mcp2515_modify_register(MCP2515_CANINTF, flag, 0x00);
     return true;
 }

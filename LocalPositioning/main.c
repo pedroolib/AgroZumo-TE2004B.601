@@ -23,8 +23,17 @@ static const uint16_t TELEMETRY_PORT = 5000;
 #define CAN_DLC_LPDATA  6
 #define CAN_PERIOD_MS   100
 
+// Message 2: waypoint for the gradient-board mode of WaypointLap_Zumo (from tools/waypoint_click.py).
+//   ID  = 0x101, DLC = 8
+//   D0-D3 = waypoint x, y in mm, D4-D7 = white corner x, y in mm (int16, big-endian), camera frame
+#define CAN_ID_WAYPOINT   0x101
+#define CAN_DLC_WAYPOINT  8
+#define WAYPOINT_SENDS    5    // send each new waypoint this many times, in case one frame is lost
+
 static float lp_x, lp_y, lp_angle;
 static bool lp_new = false;   // true when a fresh position arrived since the last CAN send
+static float wp[4];           // waypoint x, y, corner x, y (m)
+static int wp_sends_left = 0;
 
 // Reads the number after "key": inside str. Returns false if the key is missing.
 static bool read_number(const char *str, const char *key, float *out) {
@@ -44,6 +53,19 @@ static bool parse_marker(const char *json, float *x, float *y, float *angle) {
     return read_number(m, "\"x\":", x) &&
            read_number(m, "\"y\":", y) &&
            read_number(m, "\"angle\":", angle);
+}
+
+// Finds our waypoint in a line such as:
+// {"waypoint":{"id":3,"x":0.12,"y":-0.30,"cx":-0.70,"cy":-0.65}}
+static bool parse_waypoint(const char *json, float out[4]) {
+    char needle[32];
+    snprintf(needle, sizeof needle, "\"waypoint\":{\"id\":%d,", MARKER_ID);
+    const char *m = strstr(json, needle);
+    if (m == NULL) return false;
+    return read_number(m, "\"x\":", &out[0]) &&
+           read_number(m, "\"y\":", &out[1]) &&
+           read_number(m, "\"cx\":", &out[2]) &&
+           read_number(m, "\"cy\":", &out[3]);
 }
 
 static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
@@ -66,12 +88,32 @@ static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         lp_y = y;
         lp_angle = angle;
         lp_new = true;
+    } else if (parse_waypoint(json, wp)) {
+        wp_sends_left = WAYPOINT_SENDS;
     }
 }
 
 static void put_int16(uint8_t *dst, int16_t v) {
     dst[0] = (uint8_t)((uint16_t)v >> 8);
     dst[1] = (uint8_t)((uint16_t)v & 0xFF);
+}
+
+static void send_frame(const can_frame_t *frame) {
+    mcp2515_send_message(frame);
+    // The class driver returns true even on timeout, so read TXB0CTRL instead:
+    // TXREQ (bit 3) still set means no node ACKed the frame.
+    uint8_t txctrl = mcp2515_read_register(MCP2515_TXB0CTRL);
+    bool ok = (txctrl & 0x08) == 0;
+    printf("TX ID=0x%03X DLC=%d Data=", (unsigned)frame->id, frame->dlc);
+    for (int i = 0; i < frame->dlc; i++) printf("%02X ", frame->data[i]);
+    if (ok) {
+        printf("OK\n");
+    } else {
+        printf("NO ACK | TXB0CTRL=0x%02X TEC=%u REC=%u EFLG=0x%02X\n", txctrl,
+               mcp2515_read_register(0x1C), mcp2515_read_register(0x1D),
+               mcp2515_read_register(0x2D));
+        mcp2515_modify_register(MCP2515_TXB0CTRL, 0x08, 0x00);   // drop the stale frame so the next one carries fresh data
+    }
 }
 
 static void send_lpdata(void) {
@@ -83,23 +125,15 @@ static void send_lpdata(void) {
     put_int16(&frame.data[0], x_mm);
     put_int16(&frame.data[2], y_mm);
     put_int16(&frame.data[4], ang);
+    printf("LP x=%.3f y=%.3f angle=%.1f | ", lp_x, lp_y, lp_angle);
+    send_frame(&frame);
+}
 
-    mcp2515_send_message(&frame);
-    // The class driver returns true even on timeout, so read TXB0CTRL instead:
-    // TXREQ (bit 3) still set means no node ACKed the frame.
-    uint8_t txctrl = mcp2515_read_register(MCP2515_TXB0CTRL);
-    bool ok = (txctrl & 0x08) == 0;
-    printf("LP x=%.3f y=%.3f angle=%.1f | TX ID=0x%03X DLC=%d Data=",
-           lp_x, lp_y, lp_angle, (unsigned)frame.id, frame.dlc);
-    for (int i = 0; i < frame.dlc; i++) printf("%02X ", frame.data[i]);
-    if (ok) {
-        printf("OK\n");
-    } else {
-        printf("NO ACK | TXB0CTRL=0x%02X TEC=%u REC=%u EFLG=0x%02X\n", txctrl,
-               mcp2515_read_register(0x1C), mcp2515_read_register(0x1D),
-               mcp2515_read_register(0x2D));
-        mcp2515_modify_register(MCP2515_TXB0CTRL, 0x08, 0x00);   // drop the stale frame so the next one carries fresh data
-    }
+static void send_waypoint(void) {
+    can_frame_t frame = { .id = CAN_ID_WAYPOINT, .dlc = CAN_DLC_WAYPOINT };
+    for (int i = 0; i < 4; i++) put_int16(&frame.data[2 * i], (int16_t)(wp[i] * 1000.0f));
+    printf("WP x=%.3f y=%.3f corner=%.3f,%.3f | ", wp[0], wp[1], wp[2], wp[3]);
+    send_frame(&frame);
 }
 
 int main(void) {
@@ -140,6 +174,10 @@ int main(void) {
             if (lp_new) {   // send only fresh data, so the Zumo can tell when the marker is lost
                 lp_new = false;
                 send_lpdata();
+            }
+            if (wp_sends_left > 0) {
+                wp_sends_left--;
+                send_waypoint();
             }
         }
 
