@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Waypoint on the 1.5 m gradient board for the waypoint mode of WaypointLap_Zumo.
+"""Waypoint on the gradient board (1.19 m square) for the waypoint mode of WaypointLap_Zumo.
 
 Run it on a laptop joined to the "embedded" Wi-Fi network (same ufw rule as lp_tool.py).
 
   calibrate  Place S3 (center line sensor) of the Zumo on three board points and
-             press Enter at each one: (0.10, 0.10), (1.40, 0.10) and (0.10, 1.40),
+             press Enter at each one: (0.10, 0.10), (1.09, 0.10) and (0.10, 1.09),
              in m from the white corner, x along one edge and y along the other.
              Writes tools/board.json (board to camera frame).
   click      Opens the board. Each click sends that point as the waypoint, through
@@ -24,9 +24,10 @@ from lp_tool import ROOT, heading, mean_pose, open_socket, read_defines, read_ma
 
 BOARD_JSON = ROOT / "tools" / "board.json"
 POLAR_H = ROOT / "WaypointLap_Zumo" / "polar.h"
-BOARD_M = 1.5
-CAL_PTS = [(0.10, 0.10), (1.40, 0.10), (0.10, 1.40)]
-R_MIN, R_MAX = 0.15, 1.45   # r_max < 1.5 keeps the whole arc on the board
+BOARD_M = 1.19   # side of the gradient board in the lab, measured on 2026-12-02 (the handout says at least 1.5 m)
+CAL_PTS = [(0.10, 0.10), (BOARD_M - 0.10, 0.10), (0.10, BOARD_M - 0.10)]
+R_MIN = 0.85   # below this the gray grows less than 1 count per cm, so the line sensors cannot tell the radius
+R_MAX = 1.10   # the radial leg overshoots 5 cm: 1.15 m stays inside GRAY_CAL (ends at 1.17 m) and on the board
 
 
 def s3_from_marker(x, y, a):
@@ -93,8 +94,21 @@ def cmd_click(args):
     ax.imshow(grid, cmap="gray_r", origin="lower", extent=(0, BOARD_M, 0, BOARD_M), vmin=0, vmax=BOARD_M * 1.5)
     for r in (0.25, 0.5, 0.75, 1.0, 1.25):
         ax.add_patch(plt.Circle((0, 0), r, fill=False, ls=":", color="tab:blue", lw=0.8))
-    ax.set(xlim=(0, BOARD_M), ylim=(0, BOARD_M), xlabel="x (m)", ylabel="y (m)",
-           title="Click to send the waypoint (white corner at 0, 0)")
+    # White John Deere square in the dark corner of the lab board (6 x 6 in). The line sensors read it as
+    # white, so it lies outside the green circles on purpose.
+    logo = 0.152
+    ax.add_patch(plt.Rectangle((BOARD_M - logo, BOARD_M - logo), logo, logo, facecolor="white", edgecolor="black", lw=1))
+    img = plt.imread(ROOT / "tools" / "john_deere_logo.png")
+    h = logo * img.shape[0] / img.shape[1]   # keep the aspect of the logo, centered in the square
+    y0 = BOARD_M - logo / 2 - h / 2
+    # x grows to the left on this plot, so the image starts at the larger x to read the right way.
+    ax.imshow(img, extent=(BOARD_M, BOARD_M - logo, y0, y0 + h), zorder=3)
+    for r in (R_MIN, R_MAX):   # clicks are accepted between these two circles
+        ax.add_patch(plt.Circle((0, 0), r, fill=False, color="tab:green", lw=2))
+    # In the lab the x edge runs to the left of the white corner (calibration point 2), so x grows to
+    # the left here: the screen then shows the board as you see it, white corner at the bottom right.
+    ax.set(xlim=(BOARD_M, 0), ylim=(0, BOARD_M), xlabel="x (m)", ylabel="y (m)",
+           title="Click between the green circles (white corner at the bottom right)")
     ax.set_aspect("equal")
     mark, = ax.plot([], [], "rx", ms=12, mew=3)
     arc, = ax.plot([], [], "r--", lw=1)

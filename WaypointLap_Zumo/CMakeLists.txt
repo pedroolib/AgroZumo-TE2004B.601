@@ -33,7 +33,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/../FreeRTOS-Kernel/portable/ThirdParty/GCC/RP2
 add_library(freertos_config INTERFACE)
 target_include_directories(freertos_config INTERFACE ${CMAKE_CURRENT_LIST_DIR}/config)
 
-add_executable(WaypointLapZumo main.c follow.c mcp2515.c motors.c polar.c
+add_executable(WaypointLapZumo main.c follow.c mcp2515.c motors.c polar.c calib.c
         ../AlphaAngle_Zumo/line_sensors.c ../AlphaAngle_Zumo/alpha.c)
 
 pico_set_program_name(WaypointLapZumo "WaypointLapZumo")

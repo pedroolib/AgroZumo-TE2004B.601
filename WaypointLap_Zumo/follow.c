@@ -152,7 +152,12 @@ void follow_step(float x, float y, float heading, follow_out_t *o) {
     // Target ahead in the stored order, then pure pursuit: the arc through the
     // tractor and the target has curvature k = 2 sin(alpha) / distance.
     // Near the end, aim past the final point along the path, so the turn stays small.
-    int t = near_pt + LOOKAHEAD_PTS;
+    // The look-ahead grows with the planned speed: 9 cm in the turns keeps them tight, and a longer
+    // look-ahead on the straights stops the weave that the camera delay causes at high speed.
+    int la = LOOKAHEAD_PTS;
+    if (pv[near_pt] > V_TURN)
+        la += (LOOKAHEAD_MAX_PTS - LOOKAHEAD_PTS) * (pv[near_pt] - V_TURN) / (V_STRAIGHT - V_TURN);
+    int t = near_pt + la;
     float tx = t < n_pts ? px[t] : fx + ux * (float)(t - n_pts + 1);
     float ty = t < n_pts ? py[t] : fy + uy * (float)(t - n_pts + 1);
     float dx = tx - x, dy = ty - y;

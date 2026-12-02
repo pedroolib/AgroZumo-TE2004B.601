@@ -13,7 +13,7 @@
 // the angle where the arc ends. Without the camera, the radial leg and the arc keep going.
 
 // Geometry and tuning. Speeds in m/s, angles in rad.
-#define SENSOR_AHEAD_M   0.045f   // S3 in front of the turning center, measure it
+#define SENSOR_AHEAD_M   0.050f   // S3 in front of the turning center (measured 5 cm on 2026-12-02)
 #define R_FILTER         0.2f     // low-pass gain for the sensor radius, per control step
 #define V_RADIAL         0.15f    // top speed on the radial leg
 #define V_ARC            0.12f    // top speed on the arc
@@ -25,9 +25,16 @@
 #define W_PIVOT          1.5f     // top spin speed, rad/s
 #define W_PIVOT_MIN      0.4f     // lowest spin speed, rad/s
 #define ALIGN_RAD        0.17f    // a pivot ends below this heading error (10 degrees)
+#define REALIGN_RAD      0.44f    // on the radial leg, a heading error above this (25 degrees) goes back to the pivot
 #define R_TOL_M          0.02f    // skip the radial leg below this radius error
 #define ARC_TOL_M        0.02f    // skip the arc below this arc length
+#define ARC_RESTART_M    0.06f    // on the arc, a radius error above this goes back to the radial leg (once per trip)
 #define LOST_STOP_S      3.0f     // stop when the camera is silent for this long
+#define MOTOR_MIN_CMD    1300.0f  // smallest motor command that moves the Zumo on the board (810 did not turn it, 2026-12-02)
+#define STALL_RAD        0.05f    // a spin counts as stalled if the camera heading moves less than this (3 degrees) ...
+#define STALL_S          0.4f     // ... in this time. Then the spin command grows by BOOST_STEP
+#define BOOST_STEP       300.0f   // spinning in place needs more force than driving: 1300 drove but did not spin
+#define BOOST_MAX        3700.0f  // the spin command stops growing at MOTOR_MIN_CMD + BOOST_MAX
 
 typedef enum { POLAR_ALIGN, POLAR_RADIAL, POLAR_TURN, POLAR_ARC, POLAR_DONE, POLAR_LOST } polar_phase_t;
 
@@ -41,10 +48,17 @@ typedef struct {
     int dir;              // arc: +1 counterclockwise, -1 clockwise
     float v, w;           // last command (m/s, rad/s), for the camera latency
     float lost_s;         // time without a camera pose
+    float boost, ref_h, stall_s;   // extra spin command, heading at the last check, time without turning
+    int restarts;                  // arc restarts in this trip
+    bool last_leg;                 // the radial leg ends the trip on r_w, with no pivot after it
 } polar_t;
 
 // Waypoint and corner in the camera frame. r_meas = first sensor radius (m).
 void polar_start(polar_t *s, float cx, float cy, float wx, float wy, float r_meas);
+
+// Last leg of a waypoint trip: S3 is already on the waypoint ray. Pivot along the ray, then drive
+// straight to the waypoint and stop when r_meas reaches r_w.
+void polar_start_last(polar_t *s, float cx, float cy, float wx, float wy, float r_meas);
 
 // One control step.
 //   r_meas   radius from the line sensor (m)
