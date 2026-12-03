@@ -25,8 +25,13 @@ typedef struct {
 #define V_START         900     // speed at the first path point
 #define ACCEL_PER_PT    150     // speed gain per cm of path
 #define DECEL_PER_PT    80      // speed loss per cm of path before a turn
-#define V_PIVOT         900     // spin speed when the target is far to one side
+#define V_PIVOT         1300    // spin speed when the target is far to one side. 900 left the Zumo stopped
+                                // mid-turn: spinning in place needs more force (polar.h, MOTOR_MIN_CMD)
 #define PIVOT_DEG       70.0f   // spin in place above this heading error
+#define PIVOT_STALL_RAD 0.05f   // a spin counts as stalled if the camera heading moves less than this (3 degrees) ...
+#define PIVOT_STALL_POSES 4     // ... in this many poses (0.4 s). Then the spin command grows by PIVOT_BOOST_STEP
+#define PIVOT_BOOST_STEP 300
+#define PIVOT_BOOST_MAX 3700    // the spin command stops growing at V_PIVOT + PIVOT_BOOST_MAX
 #define LOOKAHEAD_PTS   9       // pure pursuit look-ahead at V_TURN, in path points (cm)
 #define LOOKAHEAD_MAX_PTS 16    // look-ahead at V_STRAIGHT. A short look-ahead at high speed makes the Zumo weave
 #define SEARCH_PTS      25      // how far ahead to look for the closest path point

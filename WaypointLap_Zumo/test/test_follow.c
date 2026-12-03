@@ -29,6 +29,23 @@ int main(void) {
     follow_out_t lost;
     follow_step(WAYPOINTS[ROUTE[0]].x + 0.2f, WAYPOINTS[ROUTE[0]].y, 0.0f, &lost);
     assert(lost.lost && lost.left == 0 && lost.right == 0);
+
+    // Stall check: facing back along the track, the Zumo spins in place. If the camera heading does not
+    // move, the spin command grows every PIVOT_STALL_POSES poses up to V_PIVOT + PIVOT_BOOST_MAX.
+    float sx = WAYPOINTS[ROUTE[0]].x, sy = WAYPOINTS[ROUTE[0]].y, back = -90.0f * (float)M_PI / 180.0f;
+    follow_out_t sp;
+    int steps = (PIVOT_BOOST_MAX / PIVOT_BOOST_STEP + 2) * PIVOT_STALL_POSES;
+    follow_init(WAYPOINTS, ROUTE, ROUTE_LEN);
+    follow_step(sx, sy, back, &sp);
+    assert(sp.left == -sp.right && abs(sp.left) == V_PIVOT);
+    for (int i = 0; i < steps; i++) follow_step(sx, sy, back, &sp);
+    assert(abs(sp.left) == V_PIVOT + PIVOT_BOOST_MAX && sp.left == -sp.right);
+    // The same start, but the camera sees the Zumo turn 6 degrees per pose: no boost.
+    follow_init(WAYPOINTS, ROUTE, ROUTE_LEN);
+    for (int i = 0; i < 2 * PIVOT_STALL_POSES; i++) follow_step(sx, sy, back + 0.1f * (float)i, &sp);
+    assert(abs(sp.left) == V_PIVOT);
+    printf("Stall check: the spin grows from %d to %d when the camera heading does not move\n",
+           V_PIVOT, V_PIVOT + PIVOT_BOOST_MAX);
     follow_init(WAYPOINTS, ROUTE, ROUTE_LEN);
 
     // Start 1 cm off the start waypoint, 8 degrees off the track direction.

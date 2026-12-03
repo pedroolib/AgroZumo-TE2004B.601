@@ -11,6 +11,8 @@ static int n_pts, n_route, near_pt, next_wp;
 static float last_l, last_r;        // last motor command, for the delay compensation
 static float hx[POSE_AVG_N], hy[POSE_AVG_N], hs[POSE_AVG_N], hc[POSE_AVG_N];   // last poses, heading as sin and cos
 static int n_hist, i_hist;
+static float pivot_boost, pivot_ref_h;   // extra spin command, camera heading at the last stall check
+static int pivot_n = -1;                // poses since that check, -1 when the Zumo is not spinning
 
 static float wrap(float a) {
     while (a > PI_F) a -= 2.0f * PI_F;
@@ -34,8 +36,7 @@ int follow_init(const waypoint_t *wp, const int *route, int route_len) {
     n_route = route_len;
     near_pt = 0;
     next_wp = 1;
-    last_l = last_r = 0.0f;
-    n_hist = i_hist = 0;
+    follow_stopped();
 
     float tx = 0.0f, ty = 0.0f;   // unit tangent at the end of the last section
     for (int k = 0; k < route_len - 1; k++) {
@@ -92,9 +93,11 @@ int follow_init(const waypoint_t *wp, const int *route, int route_len) {
 void follow_stopped(void) {
     last_l = last_r = 0.0f;
     n_hist = i_hist = 0;
+    pivot_n = -1;
 }
 
 void follow_step(float x, float y, float heading, follow_out_t *o) {
+    float h_cam = heading;   // the stall check needs the measured heading, without the delay compensation
     // Moving average of the last poses against the camera jitter. The heading is averaged
     // as a unit vector, so 179 and -179 degrees give 180 and not 0.
     hx[i_hist] = x;
@@ -166,10 +169,22 @@ void follow_step(float x, float y, float heading, follow_out_t *o) {
 
     float l, r;
     if (fabsf(alpha) > PIVOT_DEG * PI_F / 180.0f) {
+        if (pivot_n < 0) {
+            pivot_boost = 0.0f;
+            pivot_ref_h = h_cam;
+            pivot_n = 0;
+        } else if (++pivot_n >= PIVOT_STALL_POSES) {
+            // The camera heading did not move: the spin is too weak for this floor and battery.
+            if (fabsf(wrap(h_cam - pivot_ref_h)) < PIVOT_STALL_RAD)
+                pivot_boost = fminf(pivot_boost + PIVOT_BOOST_STEP, PIVOT_BOOST_MAX);
+            pivot_ref_h = h_cam;
+            pivot_n = 0;
+        }
         float s = alpha > 0.0f ? 1.0f : -1.0f;
-        l = -s * V_PIVOT;
-        r = s * V_PIVOT;
+        l = -s * (V_PIVOT + pivot_boost);
+        r = s * (V_PIVOT + pivot_boost);
     } else {
+        pivot_n = -1;
         float k = 2.0f * sinf(alpha) / dist;
         l = pv[near_pt] * (1.0f - k * HALF_TRACK_M * K_TURN);
         r = pv[near_pt] * (1.0f + k * HALF_TRACK_M * K_TURN);
