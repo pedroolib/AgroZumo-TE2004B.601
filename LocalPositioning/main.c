@@ -245,8 +245,10 @@ static void AudioTask(void *arg) {
     int settle = AUDIO_SETTLE_BLOCKS;
     while (true) {
         int key = getchar_timeout_us(0);
-        if (key == 'm')
+        if (key == 'm') {
             filter_bank_set_mode(&filt, (filter_mode_t)((filt.mode + 1) % FILTER_MODES));
+            n = us_sum = us_max = 0;   // the times of the old filter do not count for the new one
+        }
         if (key == 'c' || key == 'm') {   // a new filter changes the noise floor
             tone_detector_calibrate(&det, DET_CAL_BLOCKS);
             printf("Calibrating with filter %s: no tone for 1 s\n", FILTER_NAMES[filt.mode]);
@@ -271,6 +273,7 @@ static void AudioTask(void *arg) {
         if (dt > us_max) us_max = dt;
 
         if (settle > 0) {   // ADC and filter start-up: no command yet
+            us_sum = us_max = 0;   // and no timing: these blocks are not counted in n
             if (--settle == 0) {
                 tone_detector_calibrate(&det, DET_CAL_BLOCKS);
                 printf("Calibrating the tone threshold: no tone for 1 s\n");

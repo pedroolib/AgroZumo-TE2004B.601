@@ -58,6 +58,11 @@ static void print_help(void) {
     printf("filtro=%s\n", FILTER_NAMES[filt.mode]);
 }
 
+static void reset_proc_stats(void) {
+    filt_us_max = filt_us_sum = 0;
+    proc_us_max = proc_us_sum = proc_count = 0;
+}
+
 static void print_stats(void) {
     adc_stats_t s;
     adc_capture_get_stats(&s);
@@ -85,8 +90,7 @@ static void print_stats(void) {
                       filt.mode == FILTER_IIR ? sizeof filt.sec : 0),
            det.snr_db, det.snr_out_db);
     adc_capture_reset_stats();
-    filt_us_max = filt_us_sum = 0;
-    proc_us_max = proc_us_sum = proc_count = 0;
+    reset_proc_stats();
 }
 
 static void print_coefficients(void) {
@@ -123,6 +127,7 @@ static void handle_input(void) {
         case 'm':
             filter_bank_set_mode(&filt, (filter_mode_t)((filt.mode + 1) % FILTER_MODES));
             tone_detector_calibrate(&det, DET_CAL_BLOCKS);   /* el piso de ruido cambia */
+            reset_proc_stats();   /* los tiempos del filtro anterior no cuentan para el nuevo */
             printf("FILTRO,%s (recalibrando, 1 s sin tono)\n", FILTER_NAMES[filt.mode]);
             break;
         case 'k': print_coefficients(); break;
